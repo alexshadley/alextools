@@ -48,6 +48,10 @@ async function saveTurns(env, chatId, runId, turns, finished) {
 
 /** Applies a run update only if this Workflow is still the active run for the chat. */
 export async function applyRunEvent(env, chatId, runId, event) {
+  if (event.type === 'delta' && event.thinking) {
+    // A streaming update carries both the iteration's reasoning so far and its visible text.
+    return applyRunEvent(env, chatId, runId, { type: 'step', steps: [event.thinking], content: event.content ?? '' });
+  }
   if (event.type === 'status') {
     const result = await env.DB.prepare(`
       UPDATE chats SET status_detail = ?, version = version + 1, updated_at = ?
@@ -66,6 +70,28 @@ export async function applyRunEvent(env, chatId, runId, event) {
   const assistant = turns.find((turn) => turn.id === runId && turn.role === 'assistant');
   if (!assistant) return false;
 
+  if (event.type === 'step') {
+    // Steps (thinking, interim text, tool calls) are upserted by id so Workflow step retries
+    // replace earlier attempts instead of duplicating them.
+    const steps = Array.isArray(assistant.steps) ? assistant.steps : [];
+    for (const step of event.steps ?? []) {
+      const index = steps.findIndex((existing) => existing.id === step.id);
+      if (index === -1) steps.push(step);
+      else steps[index] = { ...steps[index], ...step };
+    }
+    assistant.steps = steps;
+    if (typeof event.content === 'string') assistant.content = event.content.slice(0, 1_000_000);
+    await saveTurns(env, chatId, runId, turns, false);
+    return true;
+  }
+  if (event.type === 'cost') {
+    // Keyed by model call so a retried Workflow step replaces its earlier cost.
+    const amount = Number(event.amount);
+    if (!Number.isFinite(amount) || amount < 0) return false;
+    assistant.costs = { ...assistant.costs, [String(event.key)]: amount };
+    await saveTurns(env, chatId, runId, turns, false);
+    return true;
+  }
   if (event.type === 'delta' || event.type === 'done') {
     assistant.content = String(event.content ?? '').slice(0, 1_000_000);
     if (event.type === 'done') delete assistant.error;
