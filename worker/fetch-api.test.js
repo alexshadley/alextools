@@ -1,73 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
-import { handleFetchApi } from './fetch-api.js';
-import { applyRunEvent } from './fetch-store.js';
+import { setup } from './fetch-harness.test.js';
 
-const EMAIL = 'alex@example.com';
-
-function setup(t, { signedIn = true, failStart = false } = {}) {
-  const database = new DatabaseSync(':memory:');
-  for (const migration of ['0001_create_chats.sql', '0002_encrypt_workflow_oauth.sql']) {
-    database.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
-  }
-  t.after(() => database.close());
-  const calls = [];
-  const env = {
-    DB: {
-      prepare(sql) {
-        let args = [];
-        return {
-          bind(...values) { args = values; return this; },
-          async first() { return database.prepare(sql).get(...args) ?? null; },
-          async all() { return { results: database.prepare(sql).all(...args) }; },
-          async run() {
-            const result = database.prepare(sql).run(...args);
-            return { meta: { changes: result.changes } };
-          },
-        };
-      },
-    },
-    FETCH_AGENT: {
-      async create(event) {
-        if (failStart) throw new Error('Workflow unavailable');
-        calls.push(event);
-        return { id: event.id };
-      },
-    },
-  };
-  const session = { email: EMAIL, exp: Date.now() / 1000 + 3600, refreshToken: 'refresh-token' };
-  const auth = {
-    readSession: async () => signedIn ? session : null,
-    googleAccessToken: async () => 'short-lived-google-token',
-    sealSession: async () => 'encrypted-oauth-token',
-  };
-
-  const call = (path, init = {}) => handleFetchApi(
-    new Request(`https://alextools.io${path}`, init), env, path, auth,
-  );
-  const create = async () => {
-    const response = await call('/fetch/api/chats', { method: 'POST' });
-    assert.equal(response.status, 201);
-    return (await response.json()).chat;
-  };
-  const start = async (chat, content = 'Check my inbox') => {
-    const response = await call(`/fetch/api/chats/${chat.id}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
-    });
-    assert.equal(response.status, 202);
-    return (await response.json()).chat;
-  };
-  const callback = async (chat, event) => {
-    const applied = await applyRunEvent(env, chat.id, event.runId, event);
-    return { status: applied ? 200 : 409 };
-  };
-  const get = async (chat) => (await (await call(`/fetch/api/chats/${chat.id}`)).json()).chat;
-  return { call, calls, create, start, callback, get, env };
-}
 
 test('chat APIs require a session and persist chats for their owner', async (t) => {
   const anonymous = setup(t, { signedIn: false });

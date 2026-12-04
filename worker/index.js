@@ -1,5 +1,6 @@
 import { handleFetchApi } from './fetch-api.js';
 import { b64url, openSession, sealSession } from './fetch-crypto.js';
+import { refreshCredentialOnSignIn, runDueJobs } from './fetch-jobs.js';
 
 export { FetchAgentWorkflow } from './fetch-workflow.js';
 
@@ -147,6 +148,11 @@ async function handleAuth(request, env, path) {
     if (!claims.email_verified || claims.email !== env.ALLOWED_EMAIL) {
       return new Response('This account is not allowed.', { status: 403 });
     }
+    try {
+      await refreshCredentialOnSignIn(env, claims.email, refresh_token);
+    } catch (error) {
+      console.error('Could not refresh the scheduled job credential:', error);
+    }
     const session = await sealSession(env, {
       email: claims.email,
       exp: Math.floor(Date.now() / 1000) + SESSION_TTL,
@@ -172,6 +178,10 @@ async function handleAuth(request, env, path) {
 }
 
 export default {
+  // Cron Trigger (every 10 minutes): start a chat for each scheduled job that is due.
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runDueJobs(env, controller.scheduledTime));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '');
