@@ -57,6 +57,7 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       TF_VAR_fetch_secrets: ${{ secrets.FETCH_SECRETS }}
       TF_VAR_deepinfra_api_key: ${{ secrets.DEEPINFRA_API_KEY }}
@@ -86,6 +87,19 @@ jobs:
             echo '```'
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
+      # Migrations run before the new code goes live; each one must work with the code already deployed.
+      - if: github.event_name != 'pull_request'
+        uses: pnpm/action-setup@v6
+      - if: github.event_name != 'pull_request'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: github.event_name != 'pull_request'
+        run: pnpm install --frozen-lockfile
+      - if: github.event_name != 'pull_request'
+        name: Apply D1 migrations
+        run: pnpm db:migrate:remote
       - if: github.event_name != 'pull_request'
         run: tofu -chdir=infra apply -no-color release.tfplan
       - if: github.event_name != 'pull_request'

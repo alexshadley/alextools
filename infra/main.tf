@@ -82,7 +82,8 @@ resource "cloudflare_workers_script" "app" {
   bindings = concat(
     [{ name = local.config.assets.binding, type = "assets" }],
     [{ name = "DB", type = "d1", id = cloudflare_d1_database.fetch.id }],
-    [{ name = "FETCH_AGENT", type = "workflow", workflow_name = "fetch-agent", script_name = local.config.name }],
+    [for workflow in local.config.workflows :
+    { name = workflow.binding, type = "workflow", workflow_name = workflow.name, script_name = local.config.name }],
     [{ name = "DEEPINFRA_API_KEY", type = "secret_text", text = var.deepinfra_api_key }],
     [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
     { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
@@ -93,6 +94,16 @@ resource "cloudflare_workers_script" "app" {
     directory = "${path.module}/../dist"
     config    = { html_handling = local.config.assets.html_handling }
   }
+}
+
+# Uploading a script through the API does not create the Workflows its bindings name, as
+# `wrangler deploy` would, so each Workflow in wrangler.json is managed here.
+resource "cloudflare_workflow" "app" {
+  for_each      = { for workflow in local.config.workflows : workflow.name => workflow }
+  account_id    = var.account_id
+  workflow_name = each.value.name
+  class_name    = each.value.class_name
+  script_name   = cloudflare_workers_script.app.script_name
 }
 
 # Runs the Worker's scheduled() handler, which starts due Fetch scheduled jobs.
