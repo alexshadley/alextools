@@ -1,3 +1,9 @@
+# Project identity
+
+Refer to this app as **Alextools**. The GitHub repository is `alexshadley/alextools`, and the linked Vercel project is `alextools`.
+
+Orca worktree folder names such as `limpet` and `cod` identify local checkouts. If the project name is unclear, check the Git remote and the app title in `app/layout.tsx`.
+
 <!-- BEGIN:nextjs-agent-rules -->
 # This is NOT the Next.js you know
 
