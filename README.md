@@ -10,6 +10,10 @@ Use Node 22.12+ and pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm de
 
 Fetch stores one JSON array of conversation turns per chat in Cloudflare D1. Each message starts an independent Cloudflare Workflow instance. Model and Gmail tool calls are durable steps, streamed assistant updates are written directly to D1, and the UI can reconnect after a refresh or when switching chats. Runs are not tied to the browser or the original HTTP request. Gmail tools can search, read, and create drafts, but cannot send email. Inference uses DeepInfra's `deepseek-ai/DeepSeek-V4.1-Flash` model.
 
+### Scheduled jobs
+
+A scheduled job stores startup instructions, a five-field cron expression, and an IANA time zone in D1. A Cron Trigger (`*/10 * * * *`, defined in `wrangler.json` and applied by OpenTofu) calls the Worker's `scheduled()` handler, which starts a normal chat for every job whose `next_run_at` is at or before the tick. Each occurrence is claimed by advancing `next_run_at` with a compare-and-set, and `scheduled_job_runs` has a `(job_id, scheduled_for)` primary key, so an occurrence starts at most one chat. Fetch can create jobs with its `schedule_job_create` tool. Jobs can be edited, run immediately, soft-deleted, and restored under **Scheduled jobs** in the sidebar. To trigger the handler locally, run `pnpm exec wrangler dev --test-scheduled` and request `/__scheduled?cron=*/10+*+*+*+*`.
+
 ### Local setup
 
 1. Copy `.dev.vars.example` to `.dev.vars`. Fill in the Google OAuth client values, `DEEPINFRA_API_KEY`, and allowed email, and generate a random `SESSION_SECRET` (for example, with `openssl rand -hex 32`). The Google OAuth client must allow `http://localhost:8787/fetch/callback` as a redirect URI. Orca copies ignored `.env.local` and `.dev.vars` files into new worktrees through `.worktreeinclude`.
@@ -26,7 +30,7 @@ Fetch stores one JSON array of conversation turns per chat in Cloudflare D1. Eac
 
 OpenTofu owns the `alextools-fetch` D1 database and the `fetch-agent` Workflow binding. The Cloudflare deployment token needs **Account → D1 → Edit** and permissions to deploy Workers/Workflows. Add `DEEPINFRA_API_KEY` as a repository secret (or as a secret in both the `Plan` and `Production` environments). The existing `FETCH_SECRETS` OAuth/session JSON is unchanged. For a local OpenTofu run, set `TF_VAR_deepinfra_api_key` as well.
 
-The production database ID is recorded in `wrangler.json` and matches the OpenTofu resource. Run `pnpm db:migrate:remote` for the initial schema and whenever new migrations are added. Google refresh tokens are encrypted with `SESSION_SECRET` and stored only while a run is active, allowing long runs to refresh short-lived Gmail access tokens; they are cleared on completion or failure.
+The production database ID is recorded in `wrangler.json` and matches the OpenTofu resource. Run `pnpm db:migrate:remote` for the initial schema and whenever new migrations are added. Google refresh tokens are encrypted with `SESSION_SECRET` and stored only while a run is active, allowing long runs to refresh short-lived Gmail access tokens; they are cleared from the chat on completion or failure. Users with scheduled jobs also keep one encrypted refresh token in `google_credentials`, refreshed on sign-in and whenever a job is saved, because scheduled runs have no browser session.
 
 ## Cloudflare deployment
 

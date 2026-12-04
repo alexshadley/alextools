@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Facts from './facts';
+import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
 import { api, mono, serif, Spinner } from './ui';
 
@@ -14,6 +15,7 @@ type Turn = {
   content: string;
   createdAt: string;
   error?: string;
+  scheduledJobId?: string;
   steps?: Step[];
   /** DeepInfra's estimated cost in USD for each model call in this turn. */
   costs?: Record<string, number>;
@@ -24,6 +26,7 @@ type ChatSummary = {
   title: string;
   status: 'idle' | 'running';
   statusDetail: string | null;
+  scheduledJobId: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -41,6 +44,7 @@ const TOOL_LABELS: Record<string, string> = {
   facts_record: 'Save fact',
   facts_update: 'Update fact',
   facts_delete: 'Delete fact',
+  schedule_job_create: 'Schedule job',
 };
 
 function parseJson(value: string | undefined) {
@@ -114,6 +118,9 @@ export default function Fetch() {
   const [gmail, setGmail] = useState<Gmail | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => new URLSearchParams(location.search).get('chat'));
+  const [jobId, setJobId] = useState<string | null>(() => new URLSearchParams(location.search).get('job'));
+  const [showJobs, setShowJobs] = useState(() => new URLSearchParams(location.search).get('view') === 'jobs');
+  const [jobs, setJobs] = useState<Job[]>([]);
   const [activeChat, setActiveChat] = useState<Chat | null>(null);
   const [streamRevision, setStreamRevision] = useState(0);
   const [message, setMessage] = useState('');
@@ -138,24 +145,49 @@ export default function Fetch() {
     }
   }, []);
 
+  // Refreshes the sidebar's job titles and count; the jobs view polls on its own.
+  const loadJobs = useCallback(async () => {
+    try {
+      setJobs((await api<{ jobs: Job[] }>('/fetch/api/jobs')).jobs);
+    } catch {
+      // The jobs view reports errors; the sidebar keeps its last list.
+    }
+  }, []);
+
   const openChat = useCallback((id: string | null) => {
     activeIdRef.current = id;
     setActiveId(id);
+    setShowJobs(false);
     setError('');
     setSidebarOpen(false);
     setView('chat');
     const url = new URL(location.href);
-    url.searchParams.delete('view');
     if (id) url.searchParams.set('chat', id);
     else url.searchParams.delete('chat');
+    url.searchParams.delete('view');
+    url.searchParams.delete('job');
+    history.replaceState(null, '', url);
+  }, []);
+
+  const openJobs = useCallback((id: string | null) => {
+    setShowJobs(true);
+    setView('chat');
+    setJobId(id);
+    setSidebarOpen(false);
+    const url = new URL(location.href);
+    url.searchParams.set('view', 'jobs');
+    if (id) url.searchParams.set('job', id);
+    else url.searchParams.delete('job');
     history.replaceState(null, '', url);
   }, []);
 
   const openFacts = () => {
     setView('facts');
+    setShowJobs(false);
     setSidebarOpen(false);
     const url = new URL(location.href);
     url.searchParams.set('view', 'facts');
+    url.searchParams.delete('job');
     history.replaceState(null, '', url);
   };
 
@@ -169,16 +201,22 @@ export default function Fetch() {
 
   useEffect(() => {
     void api<Gmail>('/fetch/api/gmail').then(setGmail, (reason) => setGmail({ error: String(reason) }));
+    void loadJobs();
     void loadChats().then((list) => {
-      if (!activeIdRef.current && list.length) openChat(list[0].id);
+      if (activeIdRef.current || !list.length) return;
+      // Pick a chat to show behind the jobs view without leaving it.
+      if (new URLSearchParams(location.search).get('view') === 'jobs') {
+        activeIdRef.current = list[0].id;
+        setActiveId(list[0].id);
+      } else openChat(list[0].id);
     });
     const interval = setInterval(() => void loadChats(), 4000);
     return () => clearInterval(interval);
-  }, [loadChats, openChat]);
+  }, [loadChats, loadJobs, openChat]);
 
   useEffect(() => {
     activeIdRef.current = activeId;
-    if (!activeId) return;
+    if (!activeId || showJobs) return;
     const controller = new AbortController();
     let buffer = '';
 
@@ -215,14 +253,17 @@ export default function Fetch() {
           for (const block of blocks) if (block.trim()) handleEvent(block);
           if (done) break;
         }
-        if (!controller.signal.aborted) void loadChats();
+        if (!controller.signal.aborted) {
+          void loadChats();
+          void loadJobs();
+        }
       } catch (reason) {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
       }
     };
     void connect();
     return () => controller.abort();
-  }, [activeId, streamRevision, loadChats]);
+  }, [activeId, showJobs, streamRevision, loadChats, loadJobs]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
@@ -262,7 +303,7 @@ export default function Fetch() {
       await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (activeIdRef.current === id) setStreamRevision((revision) => revision + 1);
       void loadChats();
@@ -275,6 +316,8 @@ export default function Fetch() {
   };
 
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
+  const activeJobs = jobs.filter((job) => !job.deletedAt);
+  const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
   const running = visibleChat?.status === 'running';
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
     total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
@@ -297,19 +340,24 @@ export default function Fetch() {
         <button onClick={() => void newChat()} className="flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide hover:bg-[#121212] hover:text-[#fff7f4]" style={mono}>
           New chat <span aria-hidden="true">+</span>
         </button>
-        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#121212] hover:text-[#fff7f4]'}`} style={mono}>
+        <button onClick={() => openJobs(null)} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
+          Scheduled jobs <span className="font-light">{activeJobs.length}</span>
+        </button>
+        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           What Fetch knows about you <span aria-hidden="true">→</span>
         </button>
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
               : chats.map((chat) => (
-                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${view === 'chat' && activeId === chat.id ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
+                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id && !showJobs && view === 'chat' ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
                   <span className="block px-5 pt-4 pb-3 text-[1.15rem] leading-tight font-semibold" style={serif}>{chat.title}</span>
                   <span className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                     {chat.status === 'running'
                       ? <span className="flex min-w-0 items-center gap-2 px-5 py-1.5"><Spinner /><span className="truncate">{chat.statusDetail || 'Working…'}</span></span>
-                      : <span className="border-r border-[#121212] px-5 py-1.5">Gmail</span>}
+                      : chat.scheduledJobId
+                        ? <span className="min-w-0 truncate border-r border-[#121212] px-5 py-1.5" title={jobTitle(chat.scheduledJobId)}>Scheduled</span>
+                        : <span className="border-r border-[#121212] px-5 py-1.5">Gmail</span>}
                     <span className="ml-auto shrink-0 px-5 py-1.5 font-light">{chatTime(chat.updatedAt)}</span>
                   </span>
                 </button>
@@ -330,11 +378,26 @@ export default function Fetch() {
       </aside>
 
       {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
+        {showJobs ? <>
+          <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
+            <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
+            <h1 className="text-3xl leading-tight font-semibold md:text-4xl" style={serif}>Scheduled jobs</h1>
+            <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
+              <span className="font-light">Checked every 10 minutes · each run starts a new chat</span>
+              <button onClick={() => openJobs('new')} className="ml-auto shrink-0 bg-[#f4d06f] px-3 py-1 font-medium hover:bg-[#121212] hover:text-[#f4d06f]">New job +</button>
+            </div>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <Jobs jobId={jobId} onSelectJob={openJobs} onOpenChat={openChat} onJobsChange={setJobs} />
+          </div>
+        </> : <>
         <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
           <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
           <h1 className="line-clamp-2 text-3xl leading-tight font-semibold md:text-4xl" style={serif}>{visibleChat?.title || 'New chat'}</h1>
           <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
-            <span>Words by <span className="font-medium">You</span> &amp; <span className="font-medium">Fetch</span><span className="font-light"> · DeepSeek V4.1 Flash · Gmail</span></span>
+            {visibleChat?.scheduledJobId
+              ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From scheduled job <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open job'}</span> →</button>
+              : <span>Words by <span className="font-medium">You</span> &amp; <span className="font-medium">Fetch</span><span className="font-light"> · DeepSeek V4.1 Flash · Gmail</span></span>}
             {running && <span className="ml-auto flex items-center gap-2 bg-[#f4d06f] px-3 py-1"><Spinner /><span className="hidden sm:inline">{visibleChat.statusDetail || 'Working…'}</span></span>}
           </div>
         </header>
@@ -362,7 +425,7 @@ export default function Fetch() {
                 return (
                 <article key={turn.id} className={turn.role === 'user' ? 'ml-auto max-w-[85%] border border-[#121212]' : 'max-w-[85%]'}>
                   {turn.role === 'user' ? <>
-                    <div className="border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>Words by <span className="font-medium">You</span></div>
+                    <div className="border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>Words by <span className="font-medium">{turn.scheduledJobId ? 'Schedule' : 'You'}</span></div>
                     <p className="whitespace-pre-wrap px-4 py-3 text-[1.05rem] leading-relaxed" style={serif}>{turn.content}</p>
                   </> : <>
                     <div className="mb-1 text-[11px] tracking-wide" style={mono}>Words by <span className="font-medium">Fetch</span></div>
@@ -414,6 +477,7 @@ export default function Fetch() {
             </div>
           </div>
         </div>
+        </>}
       </main>}
     </div>
   );

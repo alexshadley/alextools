@@ -1,7 +1,9 @@
+import { isValidTimeZone } from './cron.js';
 import {
   cleanFact, createFact, deleteFact, FactError, findFact, listFacts, restoreFact, updateFact,
 } from './fetch-facts.js';
-import { applyRunEvent, chatFromRow, findChat } from './fetch-store.js';
+import { handleJobsApi } from './fetch-jobs.js';
+import { chatFromRow, findChat, startWorkflow } from './fetch-store.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const textEncoder = new TextEncoder();
@@ -50,15 +52,6 @@ async function startAgent(request, env, chat, email, auth) {
     { id: runId, role: 'assistant', content: '', createdAt: now },
   ];
   const title = chat.title === 'New chat' ? titleFor(content) : chat.title;
-  // Keep complete history in D1 and bound the Workflow event to its 1 MiB payload limit.
-  const modelTurns = [];
-  let modelCharacters = 0;
-  for (let index = turns.length - 1; index >= 0; index--) {
-    const turn = turns[index];
-    if (modelTurns.length && (modelTurns.length >= 80 || modelCharacters + turn.content.length > 190_000)) break;
-    modelTurns.unshift(turn);
-    modelCharacters += turn.content.length;
-  }
   const result = await env.DB.prepare(`
     UPDATE chats
     SET title = ?, turns = ?, status = 'running', status_detail = 'Starting agent…',
@@ -67,16 +60,8 @@ async function startAgent(request, env, chat, email, auth) {
   `).bind(title, JSON.stringify(turns), runId, encryptedOauth, now, chat.id, email).run();
   if (!result.meta.changes) return json({ error: 'This chat is already working.' }, 409);
 
-  try {
-    await env.FETCH_AGENT.create({
-      id: runId,
-      params: { chatId: chat.id, runId, email, turns: modelTurns },
-    });
-  } catch (error) {
-    console.error('Could not start Fetch Workflow:', error);
-    await applyRunEvent(env, chat.id, runId, {
-      type: 'error', error: 'The agent service is unavailable.',
-    });
+  const timeZone = isValidTimeZone(body.timeZone) ? body.timeZone : 'UTC';
+  if (!await startWorkflow(env, chat.id, runId, turns, { timeZone, now })) {
     return json({ error: 'The agent service is unavailable.', chat: await findChat(env, chat.id, email) }, 502);
   }
 
@@ -208,7 +193,7 @@ export async function handleFetchApi(request, env, path, auth) {
   if (path === '/fetch/api/chats') {
     if (request.method === 'GET') {
       const { results } = await env.DB.prepare(`
-        SELECT id, title, status, status_detail, version, created_at, updated_at
+        SELECT id, title, status, status_detail, scheduled_job_id, version, created_at, updated_at
         FROM chats WHERE user_email = ? ORDER BY updated_at DESC
       `).bind(email).all();
       return json({ chats: results.map((row) => chatFromRow(row, false)) });
@@ -238,6 +223,10 @@ export async function handleFetchApi(request, env, path, auth) {
     const chat = await findChat(env, messages[1], email);
     if (!chat) return json({ error: 'Chat not found' }, 404);
     return startAgent(request, env, chat, email, { ...auth, session });
+  }
+
+  if (path === '/fetch/api/jobs' || path.startsWith('/fetch/api/jobs/')) {
+    return handleJobsApi(request, env, path, { ...auth, session });
   }
 
   const detail = /^\/fetch\/api\/chats\/([^/]+)$/.exec(path);

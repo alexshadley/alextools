@@ -15,6 +15,7 @@ export function chatFromRow(row, includeTurns = true) {
     ...(includeTurns ? { turns: parseTurns(row.turns) } : {}),
     status: row.status,
     statusDetail: row.status_detail,
+    scheduledJobId: row.scheduled_job_id ?? null,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -101,4 +102,34 @@ export async function applyRunEvent(env, chatId, runId, event) {
     return true;
   }
   return false;
+}
+
+/** Keeps complete history in D1 but bounds the Workflow event to its 1 MiB payload limit. */
+export function modelTurnsFor(turns) {
+  const modelTurns = [];
+  let modelCharacters = 0;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index];
+    if (modelTurns.length && (modelTurns.length >= 80 || modelCharacters + turn.content.length > 190_000)) break;
+    modelTurns.unshift(turn);
+    modelCharacters += turn.content.length;
+  }
+  return modelTurns;
+}
+
+/** Starts the agent Workflow for a chat already marked running, failing the turn on error. */
+export async function startWorkflow(env, chatId, runId, turns, { timeZone, now }) {
+  try {
+    await env.FETCH_AGENT.create({
+      id: runId,
+      params: { chatId, runId, turns: modelTurnsFor(turns), timeZone, now },
+    });
+    return true;
+  } catch (error) {
+    console.error('Could not start Fetch Workflow:', error);
+    await applyRunEvent(env, chatId, runId, {
+      type: 'error', error: 'The agent service is unavailable.',
+    });
+    return false;
+  }
 }

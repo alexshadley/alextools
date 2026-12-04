@@ -93,6 +93,13 @@ resource "cloudflare_workers_script" "app" {
   }
 }
 
+# Runs the Worker's scheduled() handler, which starts due Fetch scheduled jobs.
+resource "cloudflare_workers_cron_trigger" "app" {
+  account_id  = var.account_id
+  script_name = cloudflare_workers_script.app.script_name
+  schedules   = [for cron in local.config.triggers.crons : { cron = cron }]
+}
+
 resource "cloudflare_workers_script_subdomain" "staging_url" {
   account_id  = var.account_id
   script_name = cloudflare_workers_script.app.script_name
