@@ -8,13 +8,14 @@ import { applyRunEvent } from './fetch-store.js';
 
 export const EMAIL = 'alex@example.com';
 
-export function setup(t, { signedIn = true, failStart = false } = {}) {
+export function setup(t, { signedIn = true, failStart = false, failTerminate = false } = {}) {
   const database = new DatabaseSync(':memory:');
   for (const migration of readdirSync(new URL('../migrations/', import.meta.url)).sort()) {
     database.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
   t.after(() => database.close());
   const calls = [];
+  const terminated = [];
   const env = {
     DB: {
       prepare(sql) {
@@ -35,6 +36,14 @@ export function setup(t, { signedIn = true, failStart = false } = {}) {
         if (failStart) throw new Error('Workflow unavailable');
         calls.push(event);
         return { id: event.id };
+      },
+      async get(id) {
+        return {
+          async terminate() {
+            if (failTerminate) throw new Error('Instance already complete');
+            terminated.push(id);
+          },
+        };
       },
     },
   };
@@ -68,5 +77,6 @@ export function setup(t, { signedIn = true, failStart = false } = {}) {
     return { status: applied ? 200 : 409 };
   };
   const get = async (chat) => (await (await call(`/fetch/api/chats/${chat.id}`)).json()).chat;
-  return { call, calls, create, start, callback, get, env };
+  const stop = async (chat) => call(`/fetch/api/chats/${chat.id}/stop`, { method: 'POST' });
+  return { call, calls, terminated, stop, create, start, callback, get, env };
 }

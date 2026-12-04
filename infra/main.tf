@@ -87,6 +87,8 @@ resource "cloudflare_workers_script" "app" {
     [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
     { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
   )
+  # Workers Logs: persists console output and uncaught exceptions so they can be queried after the fact.
+  observability = { enabled = local.config.observability.enabled }
   assets = {
     directory = "${path.module}/../dist"
     config    = { html_handling = local.config.assets.html_handling }

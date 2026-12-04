@@ -2,8 +2,11 @@ import { isValidTimeZone } from './cron.js';
 import {
   DraftError, discardDraft, draftFields, finishSend, getDraft, updateDraft,
 } from './fetch-drafts.js';
+import {
+  cleanFact, createFact, deleteFact, FactError, findFact, listFacts, restoreFact, updateFact,
+} from './fetch-facts.js';
 import { handleJobsApi } from './fetch-jobs.js';
-import { chatFromRow, findChat, startWorkflow } from './fetch-store.js';
+import { applyRunEvent, chatFromRow, findChat, startWorkflow } from './fetch-store.js';
 import { GmailToolError, sendEmail } from './gmail.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -67,6 +70,24 @@ async function startAgent(request, env, chat, email, auth) {
   }
 
   return json({ chat: await findChat(env, chat.id, email) }, 202);
+}
+
+async function stopAgent(env, chatId, email) {
+  const row = await env.DB.prepare(
+    'SELECT active_run_id FROM chats WHERE id = ? AND user_email = ?',
+  ).bind(chatId, email).first();
+  if (!row) return json({ error: 'Chat not found' }, 404);
+  const runId = row.active_run_id;
+  // Release the chat first so the Workflow cannot write or refresh Gmail tokens again.
+  if (runId && await applyRunEvent(env, chatId, runId, { type: 'stopped' })) {
+    try {
+      await (await env.FETCH_AGENT?.get(runId))?.terminate();
+    } catch (error) {
+      // The instance may already be finishing; its later writes are rejected by active_run_id.
+      console.warn('Could not terminate Fetch Workflow:', error);
+    }
+  }
+  return json({ chat: await findChat(env, chatId, email) });
 }
 
 function streamChat(request, env, chatId, email) {
@@ -133,6 +154,57 @@ function streamChat(request, env, chatId, email) {
   });
 }
 
+async function readFactBody(request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    throw new FactError('Invalid JSON');
+  }
+  return cleanFact(body?.content);
+}
+
+async function handleFacts(request, env, path, email) {
+  try {
+    if (path === '/fetch/api/facts') {
+      if (request.method === 'GET') {
+        return json({ facts: await listFacts(env, email, { includeDeleted: true }) });
+      }
+      if (request.method === 'POST') {
+        return json({ fact: await createFact(env, email, await readFactBody(request), { source: 'user' }) }, 201);
+      }
+      return json({ error: 'Method not allowed' }, 405);
+    }
+
+    const restore = /^\/fetch\/api\/facts\/([^/]+)\/restore$/.exec(path);
+    if (restore) {
+      if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+      const fact = await restoreFact(env, email, decodeURIComponent(restore[1]));
+      return fact ? json({ fact }) : json({ error: 'Fact not found' }, 404);
+    }
+
+    const detail = /^\/fetch\/api\/facts\/([^/]+)$/.exec(path);
+    if (!detail) return;
+    const id = decodeURIComponent(detail[1]);
+    if (request.method === 'PATCH') {
+      const content = await readFactBody(request);
+      const fact = await updateFact(env, email, id, content);
+      if (fact) return json({ fact });
+      return (await findFact(env, email, id))
+        ? json({ error: 'Restore this fact before editing it.' }, 409)
+        : json({ error: 'Fact not found' }, 404);
+    }
+    if (request.method === 'DELETE') {
+      const fact = await deleteFact(env, email, id);
+      return fact ? json({ fact }) : json({ error: 'Fact not found' }, 404);
+    }
+    return json({ error: 'Method not allowed' }, 405);
+  } catch (error) {
+    if (error instanceof FactError) return json({ error: error.message }, 400);
+    throw error;
+  }
+}
+
 async function readFields(request) {
   let body;
   try {
@@ -191,6 +263,8 @@ export async function handleFetchApi(request, env, path, auth) {
   if (!session) return json({ error: 'Not signed in' }, 401);
   const email = session.email;
 
+  if (path.startsWith('/fetch/api/facts')) return handleFacts(request, env, path, email);
+
   if (path === '/fetch/api/chats') {
     if (request.method === 'GET') {
       const { results } = await env.DB.prepare(`
@@ -234,6 +308,12 @@ export async function handleFetchApi(request, env, path, auth) {
 
   if (path === '/fetch/api/jobs' || path.startsWith('/fetch/api/jobs/')) {
     return handleJobsApi(request, env, path, { ...auth, session });
+  }
+
+  const stop = /^\/fetch\/api\/chats\/([^/]+)\/stop$/.exec(path);
+  if (stop) {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+    return stopAgent(env, stop[1], email);
   }
 
   const detail = /^\/fetch\/api\/chats\/([^/]+)$/.exec(path);

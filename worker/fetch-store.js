@@ -99,6 +99,12 @@ export async function applyRunEvent(env, chatId, runId, event) {
     await saveTurns(env, chatId, runId, turns, event.type === 'done');
     return true;
   }
+  if (event.type === 'stopped') {
+    assistant.stopped = true;
+    delete assistant.error;
+    await saveTurns(env, chatId, runId, turns, true);
+    return true;
+  }
   if (event.type === 'error') {
     assistant.error = String(event.error || 'The agent stopped unexpectedly.').slice(0, 1000);
     if (!assistant.content) assistant.content = 'I couldn’t complete this request.';

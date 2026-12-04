@@ -64,6 +64,10 @@ tofu -chdir=infra plan -out=release.tfplan
 tofu -chdir=infra apply release.tfplan
 ```
 
+### Logs
+
+Workers Logs (`observability` in `wrangler.json`, applied by OpenTofu) stores the Worker's `console` output and uncaught exceptions for fetch, cron, and Workflow invocations. Query them under Workers & Pages → alextools → Logs, or from Claude Code via Cloudflare's Observability MCP server (`claude mcp add --transport http cloudflare-observability https://observability.mcp.cloudflare.com/mcp`). Use `pnpm exec wrangler tail` for a live stream.
+
 ### Continuous deployment
 
 `.github/workflows/ci.yml` lints and builds every push and pull request, and checks `tofu fmt` and `tofu validate`. Pull requests from this repository also run `tofu plan` in the `Plan` environment and post the plan to the job summary. Pushes to `main` apply in the `Production` environment, which only `main` can deploy to, then smoke-test `alextools.io`.

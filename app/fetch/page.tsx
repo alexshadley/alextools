@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Draft, DraftsPane } from './drafts';
-import { api, chatTime, mono, serif, Spinner } from './ui';
+import Facts from './facts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
 import { type Step, StepView } from './steps';
+import { api, chatTime, mono, serif, Spinner } from './ui';
 
 type Turn = {
   id: string;
@@ -15,6 +16,7 @@ type Turn = {
   steps?: Step[];
   /** DeepInfra's estimated cost in USD for each model call in this turn. */
   costs?: Record<string, number>;
+  stopped?: boolean;
 };
 
 type ChatSummary = {
@@ -45,10 +47,12 @@ export default function Fetch() {
   const [streamRevision, setStreamRevision] = useState(0);
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [view, setView] = useState<'chat' | 'facts'>(() => new URLSearchParams(location.search).get('view') === 'facts' ? 'facts' : 'chat');
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -81,6 +85,7 @@ export default function Fetch() {
     setError('');
     setSidebarOpen(false);
     setDraftsOpen(false);
+    setView('chat');
     const url = new URL(location.href);
     if (id) url.searchParams.set('chat', id);
     else url.searchParams.delete('chat');
@@ -91,6 +96,7 @@ export default function Fetch() {
 
   const openJobs = useCallback((id: string | null) => {
     setShowJobs(true);
+    setView('chat');
     setJobId(id);
     setSidebarOpen(false);
     const url = new URL(location.href);
@@ -99,6 +105,16 @@ export default function Fetch() {
     else url.searchParams.delete('job');
     history.replaceState(null, '', url);
   }, []);
+
+  const openFacts = () => {
+    setView('facts');
+    setShowJobs(false);
+    setSidebarOpen(false);
+    const url = new URL(location.href);
+    url.searchParams.set('view', 'facts');
+    url.searchParams.delete('job');
+    history.replaceState(null, '', url);
+  };
 
   const createChat = useCallback(async () => {
     const data = await api<{ chat: Chat }>('/fetch/api/chats', { method: 'POST' });
@@ -234,6 +250,22 @@ export default function Fetch() {
     }
   };
 
+  const stopAgent = async () => {
+    const id = activeId;
+    if (!id || stopping) return;
+    setStopping(true);
+    setError('');
+    try {
+      const data = await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+      if (activeIdRef.current === id) setActiveChat(data.chat);
+      setChats((current) => current.map((item) => item.id === id ? { ...item, ...data.chat } : item));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setStopping(false);
+    }
+  };
+
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
   const activeJobs = jobs.filter((job) => !job.deletedAt);
   const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
@@ -264,11 +296,14 @@ export default function Fetch() {
         <button onClick={() => openJobs(null)} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           Scheduled jobs <span className="font-light">{activeJobs.length}</span>
         </button>
+        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
+          What Fetch knows about you <span aria-hidden="true">→</span>
+        </button>
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
               : chats.map((chat) => (
-                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id && !showJobs ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
+                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id && !showJobs && view === 'chat' ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
                   <span className="block px-5 pt-4 pb-3 text-[1.15rem] leading-tight font-semibold" style={serif}>{chat.title}</span>
                   <span className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                     {chat.status === 'running'
@@ -295,7 +330,7 @@ export default function Fetch() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
         {showJobs ? <>
           <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
             <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
@@ -353,6 +388,7 @@ export default function Fetch() {
                     </div>}
                     {!turn.content && live ? <div className="flex items-center gap-2 text-xs" style={mono}><Spinner /><span>{visibleChat.statusDetail || 'Thinking…'}</span></div>
                       : <div className="text-[1.15rem] leading-relaxed" style={serif}><Markdown>{turn.content}</Markdown></div>}
+                    {turn.stopped && <p className="mt-2 text-[11px] font-light tracking-wide" style={mono}>■ Stopped</p>}
                     {turn.error && <p className="mt-3 border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}>{turn.error}</p>}
                   </>}
                 </article>
@@ -389,17 +425,23 @@ export default function Fetch() {
               />
               <div className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                 <span className="min-w-0 truncate px-4 py-2 font-light" title="Model cost of this chat">${cost.toFixed(2)}</span>
-                <button onClick={() => void sendMessage()} disabled={!message.trim() || sending || running} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] px-5 py-2 text-xs font-medium hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]" aria-label="Send message">
-                  {sending ? <Spinner /> : null} Send →
-                </button>
+                {running ? (
+                  <button onClick={() => void stopAgent()} disabled={stopping || sending} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] bg-[#121212] px-5 py-2 text-xs font-medium text-[#f4d06f] hover:bg-[#e20a39] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-60" aria-label="Stop agent">
+                    {stopping ? <Spinner /> : <span aria-hidden="true" className="inline-block size-2 bg-current" />} Stop
+                  </button>
+                ) : (
+                  <button onClick={() => void sendMessage()} disabled={!message.trim() || sending} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] px-5 py-2 text-xs font-medium hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]" aria-label="Send message">
+                    {sending ? <Spinner /> : null} Send →
+                  </button>
+                )}
               </div>
             </div>
           </div>
         </div>
         </>}
-      </main>
+      </main>}
 
-      {visibleChat && !showJobs && drafts.length > 0 && (
+      {visibleChat && !showJobs && view === 'chat' && drafts.length > 0 && (
         <DraftsPane
           chatId={visibleChat.id}
           drafts={drafts}

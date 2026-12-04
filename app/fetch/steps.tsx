@@ -108,6 +108,14 @@ function ClockIcon() {
   );
 }
 
+function FactIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Facts">
+      <path d="M4 2.5h8v11l-4-2.75-4 2.75z" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function ToolIcon() {
   return (
     <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Tool">
@@ -234,6 +242,18 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         primary: <span className="font-semibold" style={serif}>{str(draft.subject) || (creating ? '(no subject)' : 'Draft')}</span>,
         meta: [str(draft.to) && `To ${str(draft.to)}`, changed.length ? `Changed ${changed.join(', ')}` : ''].filter(Boolean).join(' · ') || undefined,
         details: <DraftDetails draft={draft} />,
+      };
+    }
+    case 'facts_record':
+    case 'facts_update':
+    case 'facts_delete': {
+      const fact = str(asObject(result.fact).content) || str(args.fact);
+      const verb = step.name === 'facts_record' ? ['Remembering', 'Remembered'] : step.name === 'facts_update' ? ['Updating', 'Updated'] : ['Forgetting', 'Forgot'];
+      return {
+        icon: <FactIcon />,
+        title: `${done ? verb[1] : verb[0]} ${step.name === 'facts_record' ? 'a fact' : 'fact'}`,
+        primary: fact ? <span style={serif}>{fact}</span> : undefined,
+        meta: !fact && str(args.fact_id) ? `Fact ${str(args.fact_id)}` : undefined,
       };
     }
     case 'schedule_job_create': {
