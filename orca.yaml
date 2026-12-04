@@ -1,0 +1,6 @@
+# Orca workspace setup (migrated from conductor.json).
+# Docs: https://orca.dev/docs/migrate-from-conductor
+scripts:
+  setup: |
+    pnpm install
+    vercel env pull .env.local --yes
