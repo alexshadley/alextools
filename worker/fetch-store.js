@@ -80,6 +80,14 @@ export async function applyRunEvent(env, chatId, runId, event) {
     await saveTurns(env, chatId, runId, turns, false);
     return true;
   }
+  if (event.type === 'cost') {
+    // Keyed by model call so a retried Workflow step replaces its earlier cost.
+    const amount = Number(event.amount);
+    if (!Number.isFinite(amount) || amount < 0) return false;
+    assistant.costs = { ...assistant.costs, [String(event.key)]: amount };
+    await saveTurns(env, chatId, runId, turns, false);
+    return true;
+  }
   if (event.type === 'delta' || event.type === 'done') {
     assistant.content = String(event.content ?? '').slice(0, 1_000_000);
     if (event.type === 'done') delete assistant.error;

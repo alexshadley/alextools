@@ -13,6 +13,8 @@ type Turn = {
   createdAt: string;
   error?: string;
   steps?: Step[];
+  /** DeepInfra's estimated cost in USD for each model call in this turn. */
+  costs?: Record<string, number>;
 };
 
 type ChatSummary = {
@@ -273,6 +275,9 @@ export default function Fetch() {
 
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
   const running = visibleChat?.status === 'running';
+  const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
+    total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
+  ), 0);
   const gmailError = typeof gmail?.error === 'object' ? gmail.error.message : gmail?.error;
   const suggestions = ['Summarize my unread email', 'Find receipts from this month', 'Draft a reply to my latest message'];
 
@@ -397,7 +402,7 @@ export default function Fetch() {
                 aria-label="Message Fetch"
               />
               <div className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
-                <span className="min-w-0 truncate px-4 py-2 font-light">Searches and reads Gmail · drafts for your review</span>
+                <span className="min-w-0 truncate px-4 py-2 font-light" title="Model cost of this chat">${cost.toFixed(2)}</span>
                 <button onClick={() => void sendMessage()} disabled={!message.trim() || sending || running} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] px-5 py-2 text-xs font-medium hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]" aria-label="Send message">
                   {sending ? <Spinner /> : null} Send →
                 </button>
