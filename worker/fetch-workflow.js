@@ -89,6 +89,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
       tool_choice: 'auto',
       reasoning_effort: 'medium',
       stream: true,
+      stream_options: { include_usage: true },
       max_tokens: 8192,
       temperature: 1,
       top_p: 0.95,
@@ -104,6 +105,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
   let buffer = '';
   let content = '';
   let reasoning = '';
+  let cost = 0;
   let lastSent = '';
   let lastSentAt = 0;
   const fragments = [];
@@ -122,6 +124,8 @@ async function callModel(env, chatId, runId, messages, iteration) {
       .map((line) => line.slice(5).trim()).join('\n');
     if (!data || data === '[DONE]') return;
     const chunk = JSON.parse(data);
+    // DeepInfra reports the call's price in the final usage chunk, which has no choices.
+    if (Number.isFinite(chunk.usage?.estimated_cost)) cost = chunk.usage.estimated_cost;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) return;
     if (delta.content || delta.reasoning_content) {
@@ -146,6 +150,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
   } finally {
     await flush();
   }
+  if (cost) await applyRunEvent(env, chatId, runId, { type: 'cost', key: `model-${iteration}`, amount: cost });
   const toolCalls = toolCallsFrom(fragments, iteration);
   if (toolCalls.length) {
     // Text written alongside tool calls is interim narration, not the final response.

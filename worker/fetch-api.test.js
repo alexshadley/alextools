@@ -210,3 +210,18 @@ test('run steps record thinking and tool calls, upserting by id on retries', asy
   assert.equal(finished.content, 'No unread mail.');
   assert.equal(finished.steps.length, 3);
 });
+
+test('model costs are recorded per call, replacing retried calls', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  await app.start(chat);
+  const runId = app.calls[0].id;
+
+  await app.callback(chat, { runId, type: 'cost', key: 'model-0', amount: 0.004 });
+  await app.callback(chat, { runId, type: 'cost', key: 'model-0', amount: 0.005 });
+  await app.callback(chat, { runId, type: 'cost', key: 'model-1', amount: 0.002 });
+  assert.equal((await app.callback(chat, { runId, type: 'cost', key: 'model-2', amount: 'nope' })).status, 409);
+  await app.callback(chat, { runId, type: 'done', content: 'Done.' });
+
+  assert.deepEqual((await app.get(chat)).turns.at(-1).costs, { 'model-0': 0.005, 'model-1': 0.002 });
+});
