@@ -1,6 +1,10 @@
 import { isValidTimeZone } from './cron.js';
+import {
+  DraftError, discardDraft, draftFields, finishSend, getDraft, updateDraft,
+} from './fetch-drafts.js';
 import { handleJobsApi } from './fetch-jobs.js';
 import { chatFromRow, findChat, startWorkflow } from './fetch-store.js';
+import { GmailToolError, sendEmail } from './gmail.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const textEncoder = new TextEncoder();
@@ -129,6 +133,59 @@ function streamChat(request, env, chatId, email) {
   });
 }
 
+async function readFields(request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    throw new DraftError('Invalid JSON');
+  }
+  return draftFields(body);
+}
+
+async function sendDraft(request, env, chatId, draftId, auth) {
+  // The editor sends its latest text with the request so no pending autosave is lost.
+  const fields = await readFields(request);
+  const current = await getDraft(env, chatId, draftId);
+  if (!current) throw new DraftError('Draft not found in this conversation.', 404);
+  if (!(fields.to ?? current.to).trim()) throw new DraftError('Add at least one recipient.');
+  const draft = await updateDraft(env, chatId, draftId, fields, { status: 'sending' });
+
+  let sentId = null;
+  try {
+    const accessToken = await auth.googleAccessToken(env, auth.session).catch(() => null);
+    if (!accessToken) {
+      return json({ error: 'Reconnect Gmail to send email.', draft: await finishSend(env, chatId, draftId, null) }, 409);
+    }
+    const sent = await sendEmail(accessToken, draft);
+    sentId = sent.id;
+  } catch (error) {
+    if (!(error instanceof GmailToolError)) console.error('Sending draft failed:', error);
+    const message = error instanceof GmailToolError ? error.message : 'The email could not be sent. Please try again.';
+    return json({ error: message, draft: await finishSend(env, chatId, draftId, null) }, 502);
+  }
+  return json({ draft: await finishSend(env, chatId, draftId, sentId) });
+}
+
+async function handleDraft(request, env, chatId, draftId, action, auth) {
+  try {
+    if (action === 'send') {
+      if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+      return await sendDraft(request, env, chatId, draftId, auth);
+    }
+    if (request.method === 'PATCH') {
+      return json({ draft: await updateDraft(env, chatId, draftId, await readFields(request)) });
+    }
+    if (request.method === 'DELETE') {
+      return json({ draft: await discardDraft(env, chatId, draftId) });
+    }
+    return json({ error: 'Method not allowed' }, 405);
+  } catch (error) {
+    if (!(error instanceof DraftError)) throw error;
+    return json({ error: error.message }, error.status);
+  }
+}
+
 export async function handleFetchApi(request, env, path, auth) {
   const session = await auth.readSession(request, env);
   if (!session) return json({ error: 'Not signed in' }, 401);
@@ -167,6 +224,12 @@ export async function handleFetchApi(request, env, path, auth) {
     const chat = await findChat(env, messages[1], email);
     if (!chat) return json({ error: 'Chat not found' }, 404);
     return startAgent(request, env, chat, email, { ...auth, session });
+  }
+
+  const draft = /^\/fetch\/api\/chats\/([^/]+)\/drafts\/([^/]+?)(?:\/(send))?$/.exec(path);
+  if (draft) {
+    if (!await findChat(env, draft[1], email)) return json({ error: 'Chat not found' }, 404);
+    return handleDraft(request, env, draft[1], draft[2], draft[3], { ...auth, session });
   }
 
   if (path === '/fetch/api/jobs' || path.startsWith('/fetch/api/jobs/')) {

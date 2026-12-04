@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
+import { executeGmailTool, GMAIL_TOOLS, GmailToolError, sendEmail, toolStatus } from './gmail.js';
 
 const TOKEN = 'test-google-access-token';
 const encoder = new TextEncoder();
@@ -47,14 +47,11 @@ function messagePayload(headers) {
   };
 }
 
-test('exports only search, read, and draft tools with useful statuses', () => {
-  assert.deepEqual(GMAIL_TOOLS.map((tool) => tool.function.name), [
-    'gmail_search', 'gmail_read', 'gmail_create_draft',
-  ]);
+test('exports only search and read tools with useful statuses', () => {
+  assert.deepEqual(GMAIL_TOOLS.map((tool) => tool.function.name), ['gmail_search', 'gmail_read']);
   assert.ok(GMAIL_TOOLS.every((tool) => tool.type === 'function'));
   assert.equal(toolStatus('gmail_search'), 'Searching Gmail…');
   assert.equal(toolStatus('gmail_read'), 'Reading email…');
-  assert.equal(toolStatus('gmail_create_draft'), 'Creating Gmail draft…');
   assert.equal(toolStatus('gmail_send'), 'Using Gmail…');
 });
 
@@ -122,6 +119,27 @@ test('gmail_search fetches concise metadata for each result', async (t) => {
   }
 });
 
+test('gmail_search defaults to 20 results, caps at 50, and keeps result order', async (t) => {
+  const calls = mockFetch(t, ({ url }) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/messages')) {
+      const count = Number(parsed.searchParams.get('maxResults'));
+      return jsonResponse({ messages: Array.from({ length: count }, (_, index) => ({ id: `m${index}` })) });
+    }
+    const id = parsed.pathname.split('/messages/')[1];
+    return jsonResponse({ id, threadId: 't', payload: messagePayload({ Subject: id }) });
+  });
+
+  const byDefault = JSON.parse(await executeGmailTool('gmail_search', '{"query":"x"}', TOKEN));
+  assert.equal(new URL(calls[0].url).searchParams.get('maxResults'), '20');
+  assert.equal(byDefault.messages.length, 20);
+
+  calls.length = 0;
+  const capped = JSON.parse(await executeGmailTool('gmail_search', '{"query":"x","max_results":500}', TOKEN));
+  assert.equal(new URL(calls[0].url).searchParams.get('maxResults'), '50');
+  assert.deepEqual(capped.messages.map((message) => message.subject), Array.from({ length: 50 }, (_, index) => `m${index}`));
+});
+
 test('gmail_read decodes nested plain MIME parts and skips attachments', async (t) => {
   const calls = mockFetch(t, () => jsonResponse({
     id: 'nested-message',
@@ -187,28 +205,21 @@ test('gmail_read strips HTML and bounds long content', async (t) => {
   assert.ok(output.content.length <= 24_000);
 });
 
-test('gmail_create_draft sends UTF-8-safe raw MIME and never sends email', async (t) => {
-  const calls = mockFetch(t, () => jsonResponse({ id: 'draft-1', message: { id: 'message-1' } }));
+test('sendEmail sends UTF-8-safe raw MIME', async (t) => {
+  const calls = mockFetch(t, () => jsonResponse({ id: 'sent-1', threadId: 'thread-1' }));
   const subject = 'Réunion 🍱';
   const body = 'First line café ☕\nSecond line';
-  const output = JSON.parse(await executeGmailTool('gmail_create_draft', JSON.stringify({
-    to: 'person@example.com', cc: 'copy@example.com', subject, body,
-  }), TOKEN));
+  const output = await sendEmail(TOKEN, { to: 'person@example.com', cc: 'copy@example.com', subject, body });
 
-  assert.deepEqual(output, {
-    created: true,
-    draftId: 'draft-1',
-    messageId: 'message-1',
-    note: 'Draft created successfully; no email was sent.',
-  });
+  assert.deepEqual(output, { id: 'sent-1', threadId: 'thread-1' });
   assert.equal(calls.length, 1);
-  assert.equal(new URL(calls[0].url).pathname, '/gmail/v1/users/me/drafts');
+  assert.equal(new URL(calls[0].url).pathname, '/gmail/v1/users/me/messages/send');
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.headers.Authorization, `Bearer ${TOKEN}`);
-  assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
 
   const requestBody = JSON.parse(calls[0].init.body);
-  const raw = decodeBase64Url(requestBody.message.raw);
+  assert.equal(requestBody.threadId, undefined);
+  const raw = decodeBase64Url(requestBody.raw);
   assert.ok(raw.startsWith('To: person@example.com\r\n'));
   assert.ok(raw.includes(`Subject: =?UTF-8?B?${bytesToBase64(subject)}?=\r\n`));
   assert.ok(raw.includes('Cc: copy@example.com\r\n'));
@@ -217,18 +228,40 @@ test('gmail_create_draft sends UTF-8-safe raw MIME and never sends email', async
   assert.equal(decoder.decode(Uint8Array.from(atob(encodedBody), (character) => character.charCodeAt(0))), body);
 });
 
-test('draft header injection and malformed tool calls fail without a request', async (t) => {
+test('sendEmail threads replies onto the original message', async (t) => {
+  const calls = mockFetch(t, (call) => {
+    if (call.init.method === 'GET') {
+      return jsonResponse({
+        id: 'original',
+        threadId: 'thread-9',
+        payload: messagePayload({ 'Message-ID': '<b@example.com>', References: '<a@example.com>' }),
+      });
+    }
+    return jsonResponse({ id: 'sent-2', threadId: 'thread-9' });
+  });
+  await sendEmail(TOKEN, { to: 'person@example.com', subject: 'Re: Lunch', body: 'Sounds good', replyToMessageId: 'original' });
+
+  assert.equal(new URL(calls[0].url).pathname, '/gmail/v1/users/me/messages/original');
+  const requestBody = JSON.parse(calls[1].init.body);
+  assert.equal(requestBody.threadId, 'thread-9');
+  const raw = decodeBase64Url(requestBody.raw);
+  assert.ok(raw.includes('In-Reply-To: <b@example.com>\r\n'));
+  assert.ok(raw.includes('References: <a@example.com> <b@example.com>\r\n'));
+});
+
+test('header injection and malformed tool calls fail without a request', async (t) => {
   const calls = mockFetch(t, () => { throw new Error('fetch should not be called'); });
-  const invalidDrafts = [
+  const invalidEmails = [
     { to: 'person@example.com\nBcc: victim@example.com', subject: 'Subject', body: 'Body' },
     { to: 'person@example.com', subject: 'Subject\r\nBcc: victim@example.com', body: 'Body' },
     { to: 'person@example.com', cc: 'copy@example.com\nBcc: victim@example.com', subject: 'Subject', body: 'Body' },
   ];
-  for (const args of invalidDrafts) {
-    const output = JSON.parse(await executeGmailTool('gmail_create_draft', JSON.stringify(args), TOKEN));
-    assert.match(output.error, /cannot contain line breaks/);
-    assert.ok(!JSON.stringify(output).includes('victim@example.com'));
+  for (const email of invalidEmails) {
+    await assert.rejects(sendEmail(TOKEN, email), (error) => (
+      error instanceof GmailToolError && /cannot contain line breaks/.test(error.message)
+    ));
   }
+  assert.match(JSON.parse(await executeGmailTool('gmail_create_draft', '{}', TOKEN)).error, /Unknown tool/);
 
   assert.match(JSON.parse(await executeGmailTool('gmail_read', '{bad json', TOKEN)).error, /valid JSON/);
   assert.match(JSON.parse(await executeGmailTool('gmail_read', '[]', TOKEN)).error, /JSON object/);

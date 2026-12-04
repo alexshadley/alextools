@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { describeDrafts, executeDraftTool } from './fetch-drafts.js';
 import { setup } from './fetch-harness.test.js';
 
 
@@ -111,6 +112,105 @@ test('Workflow start errors finish the turn and clear OAuth state', async (t) =>
   const cleared = await app.env.DB.prepare('SELECT active_oauth_token FROM chats WHERE id = ?')
     .bind(chat.id).first();
   assert.equal(cleared.active_oauth_token, null);
+});
+
+async function agentDraft(app, chat, args, callId = 'call-1') {
+  const result = JSON.parse(await executeDraftTool(
+    app.env, { chatId: chat.id, runId: 'run-1', callId }, 'create_email_draft', JSON.stringify(args),
+  ));
+  assert.equal(result.error, undefined);
+  return result.draft;
+}
+
+function draftRequest(app, chat, draft, suffix, method, body) {
+  return app.call(`/fetch/api/chats/${chat.id}/drafts/${draft.id}${suffix}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+test('agent draft tools create idempotently and update drafts shown with the chat', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  const args = { to: 'sam@example.com', subject: 'Re: Lunch', body: 'Tuesday works.', reply_to_message_id: 'msg-1' };
+  const draft = await agentDraft(app, chat, args);
+  assert.equal((await agentDraft(app, chat, args)).id, draft.id);
+  assert.equal(draft.replyToMessageId, 'msg-1');
+
+  const listed = (await app.get(chat)).drafts;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].body, 'Tuesday works.');
+  assert.match(describeDrafts(listed), new RegExp(draft.id));
+
+  const updated = JSON.parse(await executeDraftTool(app.env, { chatId: chat.id, runId: 'run-2', callId: 'c' },
+    'update_email_draft', JSON.stringify({ draft_id: draft.id, body: 'Wednesday works better.' })));
+  assert.equal(updated.draft.body, 'Wednesday works better.');
+  assert.equal(updated.draft.subject, 'Re: Lunch');
+  assert.ok(updated.draft.version > draft.version);
+
+  const other = await app.create();
+  const foreign = JSON.parse(await executeDraftTool(app.env, { chatId: other.id, runId: 'r', callId: 'c' },
+    'update_email_draft', JSON.stringify({ draft_id: draft.id, body: 'Hijack' })));
+  assert.match(foreign.error, /not found/);
+  const injected = JSON.parse(await executeDraftTool(app.env, { chatId: chat.id, runId: 'r', callId: 'x' },
+    'create_email_draft', JSON.stringify({ to: 'a@example.com\nBcc: b@example.com', subject: 's', body: 'b' })));
+  assert.match(injected.error, /line breaks/);
+});
+
+test('users autosave, discard, and send drafts through Gmail', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  const draft = await agentDraft(app, chat, { to: 'sam@example.com', subject: 'Hello', body: 'Hi' });
+
+  const saved = await draftRequest(app, chat, draft, '', 'PATCH', { body: 'Hi Sam' });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).draft.body, 'Hi Sam');
+  assert.equal((await draftRequest(app, chat, draft, '', 'PATCH', { subject: 'a\nb' })).status, 400);
+
+  const sends = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    sends.push({ url: String(url), body: JSON.parse(init.body) });
+    return Response.json({ id: 'gmail-sent-1', threadId: 'thread-1' });
+  });
+  t.after(() => t.mock.restoreAll());
+  const sent = await draftRequest(app, chat, draft, '/send', 'POST', { body: 'Hi Sam, final' });
+  assert.equal(sent.status, 200);
+  const sentDraft = (await sent.json()).draft;
+  assert.equal(sentDraft.status, 'sent');
+  assert.equal(sentDraft.body, 'Hi Sam, final');
+  assert.equal(sends.length, 1);
+  assert.match(sends[0].url, /\/messages\/send$/);
+
+  assert.equal((await draftRequest(app, chat, draft, '/send', 'POST', {})).status, 409);
+  assert.equal((await draftRequest(app, chat, draft, '', 'PATCH', { body: 'late' })).status, 409);
+  assert.equal((await draftRequest(app, chat, draft, '', 'DELETE')).status, 409);
+  assert.equal(sends.length, 1);
+
+  const second = await agentDraft(app, chat, { to: 'x@example.com', subject: 'Bye', body: 'Bye' }, 'call-2');
+  assert.equal((await draftRequest(app, chat, second, '', 'DELETE')).status, 200);
+  assert.deepEqual((await app.get(chat)).drafts.map((item) => item.id), [draft.id]);
+  const kept = await app.env.DB.prepare('SELECT status, body FROM email_drafts WHERE id = ?').bind(second.id).first();
+  assert.deepEqual({ ...kept }, { status: 'discarded', body: 'Bye' });
+  const revived = JSON.parse(await executeDraftTool(app.env, { chatId: chat.id, runId: 'r', callId: 'c' },
+    'update_email_draft', JSON.stringify({ draft_id: second.id, body: 'Back' })));
+  assert.match(revived.error, /discarded/);
+});
+
+test('failed sends return the draft to an editable state', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  const draft = await agentDraft(app, chat, { to: 'sam@example.com', subject: 'Hello', body: 'Hi' });
+  assert.equal((await draftRequest(app, chat, draft, '/send', 'POST', { to: ' ' })).status, 400);
+
+  t.mock.method(globalThis, 'fetch', async () => Response.json({}, { status: 500 }));
+  t.after(() => t.mock.restoreAll());
+  const failed = await draftRequest(app, chat, draft, '/send', 'POST', {});
+  assert.equal(failed.status, 502);
+  const result = await failed.json();
+  assert.match(result.error, /HTTP 500/);
+  assert.equal(result.draft.status, 'draft');
+  assert.equal((await draftRequest(app, chat, draft, '', 'PATCH', { body: 'Retry' })).status, 200);
 });
 
 test('run steps record thinking and tool calls, upserting by id on retries', async (t) => {
