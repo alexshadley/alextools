@@ -1,5 +1,9 @@
 const GMAIL_BASE_URL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const MAX_READ_CHARACTERS = 24_000;
+const SEARCH_DEFAULT_RESULTS = 20;
+const SEARCH_MAX_RESULTS = 50;
+// Metadata lookups run in small batches to stay fast without tripping Gmail's per-user rate limit.
+const SEARCH_CONCURRENCY = 10;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8');
 
@@ -19,9 +23,9 @@ export const GMAIL_TOOLS = [
           max_results: {
             type: 'integer',
             minimum: 1,
-            maximum: 10,
-            default: 5,
-            description: 'Maximum number of messages to return (at most 10).',
+            maximum: SEARCH_MAX_RESULTS,
+            default: SEARCH_DEFAULT_RESULTS,
+            description: `Maximum number of messages to return (default ${SEARCH_DEFAULT_RESULTS}, at most ${SEARCH_MAX_RESULTS}).`,
           },
         },
         required: ['query'],
@@ -47,37 +51,18 @@ export const GMAIL_TOOLS = [
       },
     },
   },
-  {
-    type: 'function',
-    function: {
-      name: 'gmail_create_draft',
-      description: 'Create a Gmail draft. This creates a draft only; it never sends email.',
-      parameters: {
-        type: 'object',
-        properties: {
-          to: { type: 'string', description: 'Recipient email address(es).' },
-          subject: { type: 'string', description: 'Draft subject.' },
-          body: { type: 'string', description: 'Plain-text draft body.' },
-          cc: { type: 'string', description: 'Optional CC email address(es).' },
-        },
-        required: ['to', 'subject', 'body'],
-        additionalProperties: false,
-      },
-    },
-  },
 ];
 
 const TOOL_STATUSES = {
   gmail_search: 'Searching Gmail…',
   gmail_read: 'Reading email…',
-  gmail_create_draft: 'Creating Gmail draft…',
 };
 
 export function toolStatus(name) {
   return TOOL_STATUSES[name] || 'Using Gmail…';
 }
 
-class GmailToolError extends Error {}
+export class GmailToolError extends Error {}
 
 function headerMap(payload) {
   const headers = {};
@@ -278,29 +263,31 @@ function messagePath(messageId) {
 
 async function search(args, accessToken) {
   const query = args.query;
-  const requestedMaximum = args.max_results === undefined ? 5 : args.max_results;
+  const requestedMaximum = args.max_results === undefined ? SEARCH_DEFAULT_RESULTS : args.max_results;
   if (typeof query !== 'string' || !query.trim() || query.length > 2000) {
     throw new GmailToolError('query must be a non-empty string of at most 2000 characters.');
   }
   if (!Number.isInteger(requestedMaximum)) {
-    throw new GmailToolError('max_results must be an integer from 1 to 10.');
+    throw new GmailToolError(`max_results must be an integer from 1 to ${SEARCH_MAX_RESULTS}.`);
   }
-  const maximum = Math.min(10, Math.max(1, requestedMaximum));
+  const maximum = Math.min(SEARCH_MAX_RESULTS, Math.max(1, requestedMaximum));
   const listParams = new URLSearchParams({ q: query, maxResults: String(maximum) });
   const result = await gmailRequest('GET', '/messages', accessToken, { params: listParams });
   if (!Array.isArray(result.messages)) return { messages: [] };
 
+  const ids = result.messages.slice(0, maximum)
+    .filter((reference) => reference && typeof reference.id === 'string' && reference.id)
+    .map((reference) => reference.id);
+  const metadataParams = new URLSearchParams({ format: 'metadata' });
+  metadataParams.append('metadataHeaders', 'From');
+  metadataParams.append('metadataHeaders', 'Subject');
+  metadataParams.append('metadataHeaders', 'Date');
   const messages = [];
-  for (const reference of result.messages.slice(0, maximum)) {
-    if (!reference || typeof reference.id !== 'string' || !reference.id) continue;
-    const metadataParams = new URLSearchParams({ format: 'metadata' });
-    metadataParams.append('metadataHeaders', 'From');
-    metadataParams.append('metadataHeaders', 'Subject');
-    metadataParams.append('metadataHeaders', 'Date');
-    const message = await gmailRequest('GET', messagePath(reference.id), accessToken, {
-      params: metadataParams,
-    });
-    messages.push(metadata(message));
+  for (let start = 0; start < ids.length; start += SEARCH_CONCURRENCY) {
+    const batch = await Promise.all(ids.slice(start, start + SEARCH_CONCURRENCY).map((id) => (
+      gmailRequest('GET', messagePath(id), accessToken, { params: metadataParams })
+    )));
+    messages.push(...batch.map(metadata));
   }
   return { messages };
 }
@@ -350,12 +337,13 @@ function encodeSubject(subject) {
   return chunks.map((value) => `=?UTF-8?B?${bytesToBase64(encoder.encode(value))}?=`).join('\r\n ');
 }
 
-function rawDraftMime(to, subject, body, cc) {
+function rawMime(to, subject, body, cc, extraHeaders = {}) {
   const headers = [
     `To: ${to}`,
     `Subject: ${encodeSubject(subject)}`,
   ];
   if (cc) headers.push(`Cc: ${cc}`);
+  for (const [name, value] of Object.entries(extraHeaders)) headers.push(`${name}: ${value}`);
   headers.push(
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="utf-8"',
@@ -366,33 +354,46 @@ function rawDraftMime(to, subject, body, cc) {
   return `${headers.join('\r\n')}\r\n\r\n${foldedBody}`;
 }
 
-async function createDraft(args, accessToken) {
-  const { to, subject, body } = args;
-  const cc = args.cc;
-  for (const [name, value] of [['to', to], ['subject', subject], ['body', body]]) {
+function singleLine(value) {
+  return typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : '';
+}
+
+/**
+ * Sends a plain-text email. With replyToMessageId, the email joins that message's thread.
+ * Throws GmailToolError with a user-safe message on failure.
+ */
+export async function sendEmail(accessToken, { to, cc = '', subject, body, replyToMessageId }) {
+  for (const [name, value] of [['to', to], ['cc', cc], ['subject', subject], ['body', body]]) {
     if (typeof value !== 'string') throw new GmailToolError(`${name} must be a string.`);
   }
-  if (!to.trim()) throw new GmailToolError('to must contain at least one recipient.');
-  if (to.length > 4096 || subject.length > 4096 || body.length > 200_000) {
-    throw new GmailToolError('A draft field is too large.');
-  }
-  if (cc !== undefined && cc !== null && typeof cc !== 'string') {
-    throw new GmailToolError('cc must be a string when supplied.');
-  }
-  if ([to, subject, cc || ''].some((value) => /[\r\n]/.test(value))) {
-    throw new GmailToolError('Draft recipients and subject cannot contain line breaks.');
+  if (!to.trim()) throw new GmailToolError('Add at least one recipient.');
+  if ([to, subject, cc].some((value) => /[\r\n]/.test(value))) {
+    throw new GmailToolError('Recipients and subject cannot contain line breaks.');
   }
 
-  const raw = base64UrlEncode(rawDraftMime(to, subject, body, cc || ''));
-  const result = await gmailRequest('POST', '/drafts', accessToken, {
-    body: { message: { raw } },
+  const headers = {};
+  let threadId;
+  if (replyToMessageId) {
+    const params = new URLSearchParams({ format: 'metadata' });
+    params.append('metadataHeaders', 'Message-ID');
+    params.append('metadataHeaders', 'References');
+    const original = await gmailRequest('GET', messagePath(replyToMessageId), accessToken, { params });
+    const originalHeaders = headerMap(original.payload);
+    const messageId = singleLine(originalHeaders['message-id']);
+    if (messageId) {
+      headers['In-Reply-To'] = messageId;
+      headers.References = [singleLine(originalHeaders.references), messageId].filter(Boolean).join(' ');
+    }
+    if (typeof original.threadId === 'string' && original.threadId) threadId = original.threadId;
+  }
+
+  const raw = base64UrlEncode(rawMime(to, subject, body, cc, headers));
+  const result = await gmailRequest('POST', '/messages/send', accessToken, {
+    body: threadId ? { raw, threadId } : { raw },
   });
-  const draftMessage = result.message && typeof result.message === 'object' ? result.message : {};
   return {
-    created: true,
-    draftId: typeof result.id === 'string' ? result.id : '',
-    messageId: typeof draftMessage.id === 'string' ? draftMessage.id : '',
-    note: 'Draft created successfully; no email was sent.',
+    id: typeof result.id === 'string' ? result.id : '',
+    threadId: typeof result.threadId === 'string' ? result.threadId : '',
   };
 }
 
@@ -419,7 +420,6 @@ export async function executeGmailTool(name, argumentsJson, accessToken) {
 
     if (name === 'gmail_search') result = await search(args, accessToken);
     else if (name === 'gmail_read') result = await read(args, accessToken);
-    else if (name === 'gmail_create_draft') result = await createDraft(args, accessToken);
     else result = unknownTool(name, accessToken);
   } catch (error) {
     result = error instanceof GmailToolError

@@ -1,5 +1,8 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { openSession } from './fetch-crypto.js';
+import {
+  describeDrafts, DRAFT_TOOL_STATUSES, DRAFT_TOOLS, executeDraftTool, listDrafts,
+} from './fetch-drafts.js';
 import { applyRunEvent } from './fetch-store.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
@@ -9,8 +12,12 @@ const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
 };
+const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail tools.
-You can search Gmail, read messages, and create Gmail drafts. You cannot send email.
+You can search Gmail, read messages, and write email drafts. Drafts appear in a panel beside
+the chat, where the user reviews, edits, and sends them; you cannot send email yourself.
+When the user wants changes to an existing draft, update it rather than creating another.
+When replying to an email, pass its message ID so the reply stays in the same thread.
 Use tools when needed. Never claim an action succeeded unless its tool succeeded.
 When a tool fails, explain the useful non-sensitive error and a reasonable next step.
 Do not request or reveal access tokens, secrets, hidden reasoning, or chain-of-thought.
@@ -84,7 +91,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
     body: JSON.stringify({
       model: MODEL,
       messages,
-      tools: GMAIL_TOOLS,
+      tools: TOOLS,
       tool_choice: 'auto',
       stream: true,
       max_tokens: 8192,
@@ -141,31 +148,23 @@ async function callModel(env, chatId, runId, messages, iteration) {
   return { content, toolCalls: toolCallsFrom(fragments, iteration) };
 }
 
-async function executeToolOnce(env, runId, call, getAccessToken) {
+async function executeToolOnce(env, chatId, runId, call, getAccessToken) {
   const existing = await env.DB.prepare(
     'SELECT status, result_json FROM workflow_tool_results WHERE run_id = ? AND tool_call_id = ?',
   ).bind(runId, call.id).first();
   if (existing?.status === 'completed') return existing.result_json;
   const name = call.function.name;
-  if (existing?.status === 'running' && name === 'gmail_create_draft') {
-    const result = JSON.stringify({
-      error: 'A previous draft attempt may have completed. Check Gmail drafts before retrying.',
-    });
-    await env.DB.prepare(`
-      UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
-      WHERE run_id = ? AND tool_call_id = ?
-    `).bind(result, new Date().toISOString(), runId, call.id).run();
-    return result;
-  }
 
-  const now = new Date().toISOString();
   if (!existing) {
     await env.DB.prepare(`
       INSERT INTO workflow_tool_results (run_id, tool_call_id, tool_name, status, created_at)
       VALUES (?, ?, ?, 'running', ?)
-    `).bind(runId, call.id, name, now).run();
+    `).bind(runId, call.id, name, new Date().toISOString()).run();
   }
-  const result = await executeGmailTool(name, call.function.arguments, await getAccessToken());
+  // Draft tools are safe to retry: a draft's ID derives from its run and tool call.
+  const result = Object.hasOwn(DRAFT_TOOL_STATUSES, name)
+    ? await executeDraftTool(env, { chatId, runId, callId: call.id }, name, call.function.arguments)
+    : await executeGmailTool(name, call.function.arguments, await getAccessToken());
   await env.DB.prepare(`
     UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
     WHERE run_id = ? AND tool_call_id = ?
@@ -179,9 +178,6 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
     const history = turns.filter((turn, index) => (
       index !== turns.length - 1 || turn.role !== 'assistant' || turn.content.trim()
     ));
-    const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history.map((turn) => ({
-      role: turn.role, content: turn.content,
-    }))];
     let googleToken;
     const accessToken = async () => {
       if (!googleToken || googleToken.expiresAt < Date.now()) {
@@ -191,6 +187,11 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
     };
 
     try {
+      const drafts = await step.do('load-drafts', STEP_CONFIG, () => listDrafts(this.env, chatId));
+      const messages = [
+        { role: 'system', content: `${SYSTEM_PROMPT}\n\n${describeDrafts(drafts)}` },
+        ...history.map((turn) => ({ role: turn.role, content: turn.content })),
+      ];
       for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
         const completion = await step.do(
           `model-${iteration}`, STEP_CONFIG,
@@ -214,9 +215,11 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
           const call = completion.toolCalls[index];
           const result = await step.do(`tool-${iteration}-${index}`, STEP_CONFIG, async () => {
             await applyRunEvent(this.env, chatId, runId, {
-              type: 'status', detail: toolStatus(call.function.name),
+              type: 'status',
+              detail: Object.hasOwn(DRAFT_TOOL_STATUSES, call.function.name)
+                ? DRAFT_TOOL_STATUSES[call.function.name] : toolStatus(call.function.name),
             });
-            return executeToolOnce(this.env, runId, call, accessToken);
+            return executeToolOnce(this.env, chatId, runId, call, accessToken);
           });
           messages.push({ role: 'tool', tool_call_id: call.id, content: result });
         }
