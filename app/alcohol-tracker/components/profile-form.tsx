@@ -1,5 +1,3 @@
-'use client';
-
 import { useState } from 'react';
 import type { Profile, Sex } from '../lib/bac';
 import { saveProfile, useProfile } from '../lib/storage';

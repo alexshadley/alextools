@@ -3,7 +3,7 @@
   "short_name": "Drinks",
   "description": "Log drinks and estimate blood alcohol content over time",
   "id": "/alcohol-tracker",
-  "start_url": "/alcohol-tracker",
+  "start_url": "/alcohol-tracker/",
   "scope": "/alcohol-tracker",
   "display": "standalone",
   "orientation": "portrait",

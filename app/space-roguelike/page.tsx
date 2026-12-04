@@ -1,10 +1,4 @@
-import type { Metadata } from 'next';
 import { CopyButton } from '../components/copy-button';
-
-export const metadata: Metadata = {
-  title: 'Rogue Space',
-  description: 'Download Rogue Space for macOS and Windows',
-};
 
 const MACOS_INSTALL_COMMAND =
   'curl -fsSL http://143.198.244.74:8080/install-macos.sh | bash';

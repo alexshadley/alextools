@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "alextools",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "assets": { "directory": "./dist", "binding": "ASSETS", "html_handling": "none" },
+  "build": {
+    "command": "pnpm build",
+    "watch_dir": ["app", "public", "scripts", "index.html", "vite.config.ts", "postcss.config.mjs"]
+  }
+}

@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Alextools
 
-## Getting Started
+A React frontend built with Vite and served by a JavaScript Cloudflare Worker at `alextools.io`. The Worker proxies Space Town under `/space-town` and streams the Windows launchers for `/space-roguelike` and `/dungeon-game`. Alcohol Tracker stores sessions and profiles in localStorage on the visitor's device and caches its UI for offline use. Future server-side data belongs in D1.
 
-First, run the development server:
+## Local development
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Use Node 22.12+ and pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm dev`. Wrangler builds and watches the app and serves both assets and backend routes. Run `pnpm lint` and `pnpm build` for static checks and a production build.
+
+## Cloudflare deployment
+
+OpenTofu owns the Worker, its assets, the workers.dev endpoint, the production hostname, and the private R2 state bucket. Build the frontend before each plan. Use the Cloudflare account's existing workers.dev subdomain or register one in Workers & Pages during account setup.
+
+Set the following environment variables locally in your shell or secret manager.
+
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for the Cloudflare API. Grant the token Workers Scripts Edit and Workers R2 Storage Write for this account. For custom domain provisioning also grant Workers Routes Edit and DNS Edit on the alextools.io zone.
+- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the R2 S3 API. Grant object read/write access to the state bucket.
+
+Create the state bucket once, before initializing the remote backend. If it already exists in this account, reuse it. Issue bucket-scoped R2 keys after creating the bucket if needed.
+
+```sh
+pnpm exec wrangler r2 bucket create alextools-tofu-state
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Initialize this checkout and adopt the bucket into state. Run the import only on first setup.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```sh
+export TF_VAR_account_id="$CLOUDFLARE_ACCOUNT_ID"
+export AWS_ENDPOINT_URL_S3="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+pnpm build
+tofu -chdir=infra init
+tofu -chdir=infra import cloudflare_r2_bucket.state "$CLOUDFLARE_ACCOUNT_ID/alextools-tofu-state/default"
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Deploy the built app with the same environment.
 
-## Learn More
+```sh
+tofu -chdir=infra plan -out=release.tfplan
+tofu -chdir=infra apply release.tfplan
+```
 
-To learn more about Next.js, take a look at the following resources:
+Vercel is the registrar for `alextools.io`. The assigned Cloudflare nameservers are `heather.ns.cloudflare.com` and `ned.ns.cloudflare.com`. OpenTofu uses the production zone ID by default.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The game proxy uses the DNS-only A record `releases.alextools.io` pointing to `143.198.244.74` so all three origin ports remain reachable.

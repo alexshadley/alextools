@@ -1,5 +1,3 @@
-'use client';
-
 import { useMemo, useState } from 'react';
 import { estimate, zoneFor, zoneIndex, type Drink, type Profile, type Stomach } from '../lib/bac';
 import { addDrink } from '../lib/storage';

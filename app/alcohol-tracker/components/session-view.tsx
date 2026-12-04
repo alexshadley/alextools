@@ -1,7 +1,3 @@
-'use client';
-
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { estimate, zoneFor } from '../lib/bac';
 import { deleteSession, removeDrink, updateSession, useHydrated, useProfile, useSession } from '../lib/storage';
@@ -15,7 +11,6 @@ export function SessionView({ id }: { id: string }) {
   const hydrated = useHydrated();
   const session = useSession(id);
   const profile = useProfile();
-  const router = useRouter();
   const [now, refreshNow] = useNow();
   const [renaming, setRenaming] = useState(false);
   const [scrub, setScrub] = useState<ScrubPoint | null>(null);
@@ -30,9 +25,9 @@ export function SessionView({ id }: { id: string }) {
     return (
       <div className="flex flex-col gap-4">
         <p className="text-zinc-500">Session not found.</p>
-        <Link href="/alcohol-tracker" className="text-zinc-900 underline underline-offset-4">
+        <a href="/alcohol-tracker/" className="text-zinc-900 underline underline-offset-4">
           ← Back to sessions
-        </Link>
+        </a>
       </div>
     );
   }
@@ -44,9 +39,9 @@ export function SessionView({ id }: { id: string }) {
   return (
     <>
       <header className="flex flex-col gap-2">
-        <Link href="/alcohol-tracker" className="text-sm text-zinc-500">
+        <a href="/alcohol-tracker/" className="text-sm text-zinc-500">
           ← Sessions
-        </Link>
+        </a>
         {renaming ? (
           <form
             onSubmit={(e) => {
@@ -93,9 +88,9 @@ export function SessionView({ id }: { id: string }) {
         </div>
       </section>
 
-      <Link href={`/alcohol-tracker/session/${id}/add`} className={`${buttonPrimary} text-center`}>
+      <a href={`/alcohol-tracker/session/${id}/add`} className={`${buttonPrimary} text-center`}>
         + Add drink
-      </Link>
+      </a>
 
 
       <section className="flex flex-col gap-2">
@@ -141,7 +136,7 @@ export function SessionView({ id }: { id: string }) {
         onClick={() => {
           if (confirm(`Delete "${session.name}"? This cannot be undone.`)) {
             deleteSession(id);
-            router.push('/alcohol-tracker');
+            location.assign('/alcohol-tracker/');
           }
         }}
         className="self-start text-sm text-zinc-500 hover:text-red-600"

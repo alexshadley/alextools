@@ -1,10 +1,4 @@
-import type { Metadata } from 'next';
 import { CopyButton } from '../components/copy-button';
-
-export const metadata: Metadata = {
-  title: 'Dungeon Game',
-  description: 'Download Dungeon Game for macOS and Windows',
-};
 
 // Dungeon Game's release server listens on its own port (each game on the box
 // gets one); Rogue Space is 8080, Space Town is 80.

@@ -34,9 +34,17 @@ yarn-error.log*
 .env*
 
 # vercel
-.vercel/*
-!.vercel/repo.json
+.vercel/
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+/dist/
+/.wrangler/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+.dev.vars*

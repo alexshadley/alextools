@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Drink, Profile, Stomach } from '../lib/bac';
 import { simulate, zoneFor, ZONE_THRESHOLDS } from '../lib/bac';

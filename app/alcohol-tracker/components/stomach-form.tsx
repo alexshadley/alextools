@@ -1,5 +1,3 @@
-'use client';
-
 import { STOMACH_OPTIONS, type Stomach } from '../lib/bac';
 import { updateSession } from '../lib/storage';
 
