@@ -254,9 +254,8 @@ async function executeToolOnce(env, context, call, getAccessToken) {
 export class FetchAgentWorkflow extends WorkflowEntrypoint {
   async run(event, step) {
     const { chatId, runId, turns, timeZone, now } = event.payload;
-    const history = turns.filter((turn, index) => (
-      index !== turns.length - 1 || turn.role !== 'assistant' || turn.content.trim()
-    ));
+    // Skip empty assistant turns: this run's placeholder and runs stopped before replying.
+    const history = turns.filter((turn) => turn.role !== 'assistant' || turn.content.trim());
     let googleToken;
     const accessToken = async () => {
       if (!googleToken || googleToken.expiresAt < Date.now()) {

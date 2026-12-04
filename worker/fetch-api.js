@@ -6,7 +6,7 @@ import {
   cleanFact, createFact, deleteFact, FactError, findFact, listFacts, restoreFact, updateFact,
 } from './fetch-facts.js';
 import { handleJobsApi } from './fetch-jobs.js';
-import { chatFromRow, findChat, startWorkflow } from './fetch-store.js';
+import { applyRunEvent, chatFromRow, findChat, startWorkflow } from './fetch-store.js';
 import { GmailToolError, sendEmail } from './gmail.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -70,6 +70,24 @@ async function startAgent(request, env, chat, email, auth) {
   }
 
   return json({ chat: await findChat(env, chat.id, email) }, 202);
+}
+
+async function stopAgent(env, chatId, email) {
+  const row = await env.DB.prepare(
+    'SELECT active_run_id FROM chats WHERE id = ? AND user_email = ?',
+  ).bind(chatId, email).first();
+  if (!row) return json({ error: 'Chat not found' }, 404);
+  const runId = row.active_run_id;
+  // Release the chat first so the Workflow cannot write or refresh Gmail tokens again.
+  if (runId && await applyRunEvent(env, chatId, runId, { type: 'stopped' })) {
+    try {
+      await (await env.FETCH_AGENT?.get(runId))?.terminate();
+    } catch (error) {
+      // The instance may already be finishing; its later writes are rejected by active_run_id.
+      console.warn('Could not terminate Fetch Workflow:', error);
+    }
+  }
+  return json({ chat: await findChat(env, chatId, email) });
 }
 
 function streamChat(request, env, chatId, email) {
@@ -290,6 +308,12 @@ export async function handleFetchApi(request, env, path, auth) {
 
   if (path === '/fetch/api/jobs' || path.startsWith('/fetch/api/jobs/')) {
     return handleJobsApi(request, env, path, { ...auth, session });
+  }
+
+  const stop = /^\/fetch\/api\/chats\/([^/]+)\/stop$/.exec(path);
+  if (stop) {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+    return stopAgent(env, stop[1], email);
   }
 
   const detail = /^\/fetch\/api\/chats\/([^/]+)$/.exec(path);
