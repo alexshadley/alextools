@@ -5,6 +5,7 @@ import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
 const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash';
 const MAX_ITERATIONS = 16;
+const MAX_STEP_RESULT = 6000;
 const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
@@ -13,7 +14,7 @@ const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail to
 You can search Gmail, read messages, and create Gmail drafts. You cannot send email.
 Use tools when needed. Never claim an action succeeded unless its tool succeeded.
 When a tool fails, explain the useful non-sensitive error and a reasonable next step.
-Do not request or reveal access tokens, secrets, hidden reasoning, or chain-of-thought.
+Do not request or reveal access tokens or secrets.
 For ordinary conversation, respond helpfully without tools.`;
 
 function safeError(error) {
@@ -86,6 +87,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
       messages,
       tools: GMAIL_TOOLS,
       tool_choice: 'auto',
+      reasoning_effort: 'medium',
       stream: true,
       max_tokens: 8192,
       temperature: 1,
@@ -101,13 +103,17 @@ async function callModel(env, chatId, runId, messages, iteration) {
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let lastSent = '';
   let lastSentAt = 0;
   const fragments = [];
+  const thinkingStep = () => ({ id: `thinking-${iteration}`, kind: 'thinking', content: reasoning });
   const flush = async () => {
-    if (content === lastSent) return;
-    await applyRunEvent(env, chatId, runId, { type: 'delta', content });
-    lastSent = content;
+    if (reasoning + content === lastSent) return;
+    await applyRunEvent(env, chatId, runId, {
+      type: 'delta', content, ...(reasoning ? { thinking: thinkingStep() } : {}),
+    });
+    lastSent = reasoning + content;
     lastSentAt = Date.now();
   };
   const handleBlock = async (block) => {
@@ -118,9 +124,11 @@ async function callModel(env, chatId, runId, messages, iteration) {
     const chunk = JSON.parse(data);
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) return;
-    if (delta.content) {
-      content += delta.content;
-      if (content.length - lastSent.length >= 40 || Date.now() - lastSentAt >= 100) await flush();
+    if (delta.content || delta.reasoning_content) {
+      content += delta.content ?? '';
+      reasoning += delta.reasoning_content ?? '';
+      const length = reasoning.length + content.length;
+      if (length - lastSent.length >= 40 || Date.now() - lastSentAt >= 100) await flush();
     }
     fragments.push(...(delta.tool_calls ?? []));
   };
@@ -138,7 +146,32 @@ async function callModel(env, chatId, runId, messages, iteration) {
   } finally {
     await flush();
   }
-  return { content, toolCalls: toolCallsFrom(fragments, iteration) };
+  const toolCalls = toolCallsFrom(fragments, iteration);
+  if (toolCalls.length) {
+    // Text written alongside tool calls is interim narration, not the final response.
+    await applyRunEvent(env, chatId, runId, {
+      type: 'step',
+      content: '',
+      steps: [
+        ...(content.trim() ? [{ id: `text-${iteration}`, kind: 'text', content }] : []),
+        ...toolCalls.map((call) => ({
+          id: call.id, kind: 'tool', name: call.function.name, arguments: call.function.arguments, status: 'pending',
+        })),
+      ],
+    });
+  }
+  return { content, reasoning, toolCalls };
+}
+
+function toolStepResult(output) {
+  let failed = false;
+  try {
+    failed = Boolean(JSON.parse(output)?.error);
+  } catch {
+    // Non-JSON output is shown as-is.
+  }
+  const result = output.length > MAX_STEP_RESULT ? `${output.slice(0, MAX_STEP_RESULT)}…` : output;
+  return { status: failed ? 'error' : 'done', result };
 }
 
 async function executeToolOnce(env, runId, call, getAccessToken) {
@@ -208,6 +241,8 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
         messages.push({
           role: 'assistant',
           content: completion.content || null,
+          // DeepSeek expects its reasoning back while it is still working through tool calls.
+          ...(completion.reasoning ? { reasoning_content: completion.reasoning } : {}),
           tool_calls: completion.toolCalls,
         });
         for (let index = 0; index < completion.toolCalls.length; index++) {
@@ -216,7 +251,14 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
             await applyRunEvent(this.env, chatId, runId, {
               type: 'status', detail: toolStatus(call.function.name),
             });
-            return executeToolOnce(this.env, runId, call, accessToken);
+            await applyRunEvent(this.env, chatId, runId, {
+              type: 'step', steps: [{ id: call.id, status: 'running' }],
+            });
+            const output = await executeToolOnce(this.env, runId, call, accessToken);
+            await applyRunEvent(this.env, chatId, runId, {
+              type: 'step', steps: [{ id: call.id, ...toolStepResult(output) }],
+            });
+            return output;
           });
           messages.push({ role: 'tool', tool_call_id: call.id, content: result });
         }
