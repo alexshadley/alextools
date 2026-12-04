@@ -1,10 +1,32 @@
 # Alextools
 
-A React frontend built with Vite and served by a JavaScript Cloudflare Worker at `alextools.io`. The Worker proxies Space Town under `/space-town` and streams the Windows launchers for `/space-roguelike` and `/dungeon-game`. Alcohol Tracker stores sessions and profiles in localStorage on the visitor's device and caches its UI for offline use. Future server-side data belongs in D1.
+A React frontend built with Vite and served by a JavaScript Cloudflare Worker at `alextools.io`. The Worker proxies Space Town under `/space-town` and streams the Windows launchers for `/space-roguelike` and `/dungeon-game`. Alcohol Tracker stores sessions and profiles in localStorage on the visitor's device and caches its UI for offline use. Fetch stores chats in D1 and runs durable Gmail-capable agents in Cloudflare Workflows.
 
 ## Local development
 
-Use Node 22.12+ and pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm dev`. Wrangler builds and watches the app and serves both assets and backend routes. Run `pnpm lint` and `pnpm build` for static checks and a production build.
+Use Node 22.12+ and pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm dev`. Wrangler builds and watches the app and serves both assets and backend routes. Run `pnpm lint`, `pnpm test`, and `pnpm build` for checks and a production build.
+
+## Fetch
+
+Fetch stores one JSON array of conversation turns per chat in Cloudflare D1. Each message starts an independent Cloudflare Workflow instance. Model and Gmail tool calls are durable steps, streamed assistant updates are written directly to D1, and the UI can reconnect after a refresh or when switching chats. Runs are not tied to the browser or the original HTTP request. Gmail tools can search, read, and create drafts, but cannot send email. Inference uses DeepInfra's `deepseek-ai/DeepSeek-V4.1-Flash` model.
+
+### Local setup
+
+1. Copy `.dev.vars.example` to `.dev.vars`. Fill in the Google OAuth client values, `DEEPINFRA_API_KEY`, and allowed email, and generate a random `SESSION_SECRET` (for example, with `openssl rand -hex 32`). The Google OAuth client must allow `http://localhost:8787/fetch/callback` as a redirect URI. Orca copies ignored `.env.local` and `.dev.vars` files into new worktrees through `.worktreeinclude`.
+2. Apply the checked-in migrations to Wrangler's local SQLite database:
+
+   ```sh
+   pnpm db:migrate:local
+   ```
+
+   Local D1 state persists under `.wrangler/state`. Re-run this command whenever a new migration is added. Wrangler uses this local database by default during `pnpm dev`; the production database ID in `wrangler.json` is used only by remote commands and OpenTofu.
+3. Run `pnpm dev`. Wrangler emulates both Workflows and D1 locally, so real DeepInfra/Gmail agent runs work without Modal, a public callback, or a tunnel. After deployment, use `pnpm exec wrangler workflows instances describe fetch-agent latest` to inspect the latest deployed run.
+
+### Production setup
+
+OpenTofu owns the `alextools-fetch` D1 database and the `fetch-agent` Workflow binding. The Cloudflare deployment token needs **Account → D1 → Edit** and permissions to deploy Workers/Workflows. Add `DEEPINFRA_API_KEY` as a repository secret (or as a secret in both the `Plan` and `Production` environments). The existing `FETCH_SECRETS` OAuth/session JSON is unchanged. For a local OpenTofu run, set `TF_VAR_deepinfra_api_key` as well.
+
+The production database ID is recorded in `wrangler.json` and matches the OpenTofu resource. Run `pnpm db:migrate:remote` for the initial schema and whenever new migrations are added. Google refresh tokens are encrypted with `SESSION_SECRET` and stored only while a run is active, allowing long runs to refresh short-lived Gmail access tokens; they are cleared on completion or failure.
 
 ## Cloudflare deployment
 

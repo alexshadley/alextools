@@ -38,8 +38,16 @@ resource "cloudflare_r2_bucket" "state" {
   }
 }
 
+resource "cloudflare_d1_database" "fetch" {
+  account_id = var.account_id
+  name       = "alextools-fetch"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 variable "fetch_secrets" {
-  description = "Fetch Google sign-in secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET, ALLOWED_EMAIL."
+  description = "Fetch Google sign-in secrets."
   type = object({
     GOOGLE_CLIENT_ID     = string
     GOOGLE_CLIENT_SECRET = string
@@ -47,6 +55,12 @@ variable "fetch_secrets" {
     ALLOWED_EMAIL        = string
   })
   sensitive = true
+}
+
+variable "deepinfra_api_key" {
+  description = "DeepInfra API key used by the Fetch Workflow."
+  type        = string
+  sensitive   = true
 }
 
 locals {
@@ -61,8 +75,15 @@ resource "cloudflare_workers_script" "app" {
   content_sha256      = filesha256("${path.module}/../${local.config.main}")
   compatibility_date  = local.config.compatibility_date
   compatibility_flags = local.config.compatibility_flags
+  files = { for filename in fileset("${path.module}/../worker", "*.js") : filename => {
+    content_file = "${path.module}/../worker/${filename}"
+    content_type = "application/javascript+module"
+  } if filename != "index.js" && !endswith(filename, ".test.js") }
   bindings = concat(
     [{ name = local.config.assets.binding, type = "assets" }],
+    [{ name = "DB", type = "d1", id = cloudflare_d1_database.fetch.id }],
+    [{ name = "FETCH_AGENT", type = "workflow", workflow_name = "fetch-agent", script_name = local.config.name }],
+    [{ name = "DEEPINFRA_API_KEY", type = "secret_text", text = var.deepinfra_api_key }],
     [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
     { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
   )
@@ -84,4 +105,9 @@ resource "cloudflare_workers_custom_domain" "production" {
   zone_id    = var.zone_id
   hostname   = "alextools.io"
   service    = cloudflare_workers_script.app.script_name
+}
+
+output "fetch_database_id" {
+  description = "Copy this ID into wrangler.json for remote Wrangler migration commands."
+  value       = cloudflare_d1_database.fetch.id
 }

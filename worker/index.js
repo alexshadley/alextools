@@ -1,3 +1,8 @@
+import { handleFetchApi } from './fetch-api.js';
+import { b64url, openSession, sealSession } from './fetch-crypto.js';
+
+export { FetchAgentWorkflow } from './fetch-workflow.js';
+
 const games = new Map([
   ['/space-roguelike', { title: 'Rogue Space', port: 8080 }],
   ['/dungeon-game', { title: 'Dungeon Game', port: 8081 }],
@@ -43,41 +48,19 @@ async function proxy(request, upstream, filename) {
 
 // Minimal Google sign-in for the single-user Fetch app.
 // Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET, ALLOWED_EMAIL.
-// The session cookie is AES-GCM encrypted JSON holding the email and the Google refresh token,
-// so the app can call Gmail without a database.
+// The session cookie is AES-GCM encrypted JSON holding the email and Google refresh token,
+// so the app does not need a separate account table.
 const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/gmail.modify';
 const COOKIE = 'fetch_session';
 const STATE_COOKIE = 'fetch_oauth_state';
 const SESSION_TTL = 30 * 24 * 60 * 60;
-
-const encoder = new TextEncoder();
-const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
-  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-
-async function sessionKey(env) {
-  const raw = await crypto.subtle.digest('SHA-256', encoder.encode(env.SESSION_SECRET));
-  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
-}
-
-async function sealSession(env, data) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv }, await sessionKey(env), encoder.encode(JSON.stringify(data)),
-  );
-  return `${b64url(iv)}.${b64url(sealed)}`;
-}
 
 /** Returns { email, exp, refreshToken } for a valid session, or null. */
 async function readSession(request, env) {
   const raw = cookie(request, COOKIE);
   if (!raw || !env.SESSION_SECRET) return null;
   try {
-    const [iv, sealed] = raw.split('.');
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: unb64url(iv) }, await sessionKey(env), unb64url(sealed),
-    );
-    const session = JSON.parse(new TextDecoder().decode(plain));
+    const session = await openSession(env, raw);
     if (session.exp < Date.now() / 1000 || session.email !== env.ALLOWED_EMAIL) return null;
     return session;
   } catch {
@@ -201,6 +184,8 @@ export default {
     if (path.startsWith('/fetch/')) {
       const response = await handleAuth(request, env, path);
       if (response) return response;
+      const api = await handleFetchApi(request, env, path, { readSession, googleAccessToken, sealSession });
+      if (api) return api;
     }
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });

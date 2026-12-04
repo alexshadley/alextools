@@ -5,6 +5,21 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "assets": { "directory": "./dist", "binding": "ASSETS", "html_handling": "none" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "alextools-fetch",
+      "database_id": "6f1d79ae-0691-4c62-8013-8ce6984d2534",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "fetch-agent",
+      "binding": "FETCH_AGENT",
+      "class_name": "FetchAgentWorkflow"
+    }
+  ],
   "build": {
     "command": "pnpm build",
     "watch_dir": ["app", "public", "scripts", "index.html", "vite.config.ts", "postcss.config.mjs"]

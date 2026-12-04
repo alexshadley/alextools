@@ -48,3 +48,4 @@ next-env.d.ts
 *.tfplan
 *.tfvars
 .dev.vars*
+!.dev.vars.example
