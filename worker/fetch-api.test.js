@@ -214,6 +214,44 @@ test('failed sends return the draft to an editable state', async (t) => {
   assert.equal((await draftRequest(app, chat, draft, '', 'PATCH', { body: 'Retry' })).status, 200);
 });
 
+test('stopping a run terminates its Workflow and keeps partial output', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  await app.start(chat);
+  const runId = app.calls[0].id;
+  await app.callback(chat, { runId, type: 'delta', content: 'Partial answer' });
+
+  const response = await app.stop(chat);
+  assert.equal(response.status, 200);
+  const stopped = (await response.json()).chat;
+  assert.deepEqual(app.terminated, [runId]);
+  assert.equal(stopped.status, 'idle');
+  assert.equal(stopped.turns.at(-1).content, 'Partial answer');
+  assert.equal(stopped.turns.at(-1).stopped, true);
+  const cleared = await app.env.DB.prepare('SELECT active_run_id, active_oauth_token FROM chats WHERE id = ?')
+    .bind(chat.id).first();
+  assert.equal(cleared.active_run_id, null);
+  assert.equal(cleared.active_oauth_token, null);
+
+  // Late Workflow writes are rejected and the chat accepts a new message.
+  assert.equal((await app.callback(chat, { runId, type: 'done', content: 'Too late' })).status, 409);
+  await app.start(chat, 'Try again');
+  assert.equal(app.calls.length, 2);
+});
+
+test('stopping tolerates finished Workflows and idle chats', async (t) => {
+  const app = setup(t, { failTerminate: true });
+  const chat = await app.create();
+  assert.equal((await app.stop(chat)).status, 200);
+  assert.equal(app.terminated.length, 0);
+
+  await app.start(chat);
+  const response = await app.stop(chat);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).chat.status, 'idle');
+  assert.equal((await app.call('/fetch/api/chats/missing/stop', { method: 'POST' })).status, 404);
+});
+
 test('run steps record thinking and tool calls, upserting by id on retries', async (t) => {
   const app = setup(t);
   const chat = await app.create();

@@ -20,6 +20,7 @@ type Turn = {
   steps?: Step[];
   /** DeepInfra's estimated cost in USD for each model call in this turn. */
   costs?: Record<string, number>;
+  stopped?: boolean;
 };
 
 type ChatSummary = {
@@ -118,6 +119,7 @@ export default function Fetch() {
   const [streamRevision, setStreamRevision] = useState(0);
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -320,6 +322,22 @@ export default function Fetch() {
     }
   };
 
+  const stopAgent = async () => {
+    const id = activeId;
+    if (!id || stopping) return;
+    setStopping(true);
+    setError('');
+    try {
+      const data = await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+      if (activeIdRef.current === id) setActiveChat(data.chat);
+      setChats((current) => current.map((item) => item.id === id ? { ...item, ...data.chat } : item));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setStopping(false);
+    }
+  };
+
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
   const activeJobs = jobs.filter((job) => !job.deletedAt);
   const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
@@ -442,6 +460,7 @@ export default function Fetch() {
                     </div>}
                     {!turn.content && live ? <div className="flex items-center gap-2 text-xs" style={mono}><Spinner /><span>{visibleChat.statusDetail || 'Thinking…'}</span></div>
                       : <div className="text-[1.15rem] leading-relaxed" style={serif}><Markdown>{turn.content}</Markdown></div>}
+                    {turn.stopped && <p className="mt-2 text-[11px] font-light tracking-wide" style={mono}>■ Stopped</p>}
                     {turn.error && <p className="mt-3 border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}>{turn.error}</p>}
                   </>}
                 </article>
@@ -478,9 +497,15 @@ export default function Fetch() {
               />
               <div className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                 <span className="min-w-0 truncate px-4 py-2 font-light" title="Model cost of this chat">${cost.toFixed(2)}</span>
-                <button onClick={() => void sendMessage()} disabled={!message.trim() || sending || running} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] px-5 py-2 text-xs font-medium hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]" aria-label="Send message">
-                  {sending ? <Spinner /> : null} Send →
-                </button>
+                {running ? (
+                  <button onClick={() => void stopAgent()} disabled={stopping || sending} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] bg-[#121212] px-5 py-2 text-xs font-medium text-[#f4d06f] hover:bg-[#e20a39] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-60" aria-label="Stop agent">
+                    {stopping ? <Spinner /> : <span aria-hidden="true" className="inline-block size-2 bg-current" />} Stop
+                  </button>
+                ) : (
+                  <button onClick={() => void sendMessage()} disabled={!message.trim() || sending} className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap border-l border-[#121212] px-5 py-2 text-xs font-medium hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]" aria-label="Send message">
+                    {sending ? <Spinner /> : null} Send →
+                  </button>
+                )}
               </div>
             </div>
           </div>
