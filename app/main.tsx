@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import Home from './page';
+import Fetch from './fetch/page';
 import Dungeon from './dungeon-game/page';
 import Rogue from './space-roguelike/page';
 import Tracker from './alcohol-tracker/layout';
@@ -10,6 +11,7 @@ import './globals.css';
 
 function page() {
   const path = location.pathname.replace(/\/$/, '');
+  if (path === '/fetch') return <Fetch />;
   if (path === '/dungeon-game') return <Dungeon />;
   if (path === '/space-roguelike') return <Rogue />;
   if (path === '/alcohol-tracker') return <Tracker><Sessions /></Tracker>;

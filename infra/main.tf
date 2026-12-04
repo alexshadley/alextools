@@ -38,6 +38,17 @@ resource "cloudflare_r2_bucket" "state" {
   }
 }
 
+variable "fetch_secrets" {
+  description = "Fetch Google sign-in secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET, ALLOWED_EMAIL."
+  type = object({
+    GOOGLE_CLIENT_ID     = string
+    GOOGLE_CLIENT_SECRET = string
+    SESSION_SECRET       = string
+    ALLOWED_EMAIL        = string
+  })
+  sensitive = true
+}
+
 locals {
   config = jsondecode(file("${path.module}/../wrangler.json"))
 }
@@ -50,7 +61,11 @@ resource "cloudflare_workers_script" "app" {
   content_sha256      = filesha256("${path.module}/../${local.config.main}")
   compatibility_date  = local.config.compatibility_date
   compatibility_flags = local.config.compatibility_flags
-  bindings            = [{ name = local.config.assets.binding, type = "assets" }]
+  bindings = concat(
+    [{ name = local.config.assets.binding, type = "assets" }],
+    [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
+    { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
+  )
   assets = {
     directory = "${path.module}/../dist"
     config    = { html_handling = local.config.assets.html_handling }
