@@ -25,6 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm test
       - run: pnpm build
       - uses: opentofu/setup-opentofu@v2
         with:
@@ -58,6 +59,7 @@ jobs:
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
       TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       TF_VAR_fetch_secrets: ${{ secrets.FETCH_SECRETS }}
+      TF_VAR_deepinfra_api_key: ${{ secrets.DEEPINFRA_API_KEY }}
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
     steps:

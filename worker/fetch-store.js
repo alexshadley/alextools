@@ -1,0 +1,78 @@
+function parseTurns(value) {
+  try {
+    const turns = JSON.parse(value);
+    return Array.isArray(turns) ? turns : [];
+  } catch {
+    return [];
+  }
+}
+
+export function chatFromRow(row, includeTurns = true) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    title: row.title,
+    ...(includeTurns ? { turns: parseTurns(row.turns) } : {}),
+    status: row.status,
+    statusDetail: row.status_detail,
+    version: row.version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function findChat(env, id, email) {
+  const row = await env.DB.prepare(
+    'SELECT * FROM chats WHERE id = ? AND user_email = ?',
+  ).bind(id, email).first();
+  return chatFromRow(row);
+}
+
+async function saveTurns(env, chatId, runId, turns, finished) {
+  await env.DB.prepare(`
+    UPDATE chats
+    SET turns = ?, status = ?, status_detail = NULL, active_run_id = ?,
+        active_oauth_token = CASE WHEN ? = 1 THEN NULL ELSE active_oauth_token END,
+        version = version + 1, updated_at = ?
+    WHERE id = ? AND active_run_id = ?
+  `).bind(
+    JSON.stringify(turns), finished ? 'idle' : 'running',
+    finished ? null : runId, finished ? 1 : 0,
+    new Date().toISOString(), chatId, runId,
+  ).run();
+}
+
+/** Applies a run update only if this Workflow is still the active run for the chat. */
+export async function applyRunEvent(env, chatId, runId, event) {
+  if (event.type === 'status') {
+    const result = await env.DB.prepare(`
+      UPDATE chats SET status_detail = ?, version = version + 1, updated_at = ?
+      WHERE id = ? AND active_run_id = ?
+    `).bind(
+      String(event.detail ?? '').slice(0, 160), new Date().toISOString(), chatId, runId,
+    ).run();
+    return Boolean(result.meta.changes);
+  }
+
+  const row = await env.DB.prepare(
+    'SELECT turns FROM chats WHERE id = ? AND active_run_id = ?',
+  ).bind(chatId, runId).first();
+  if (!row) return false;
+  const turns = parseTurns(row.turns);
+  const assistant = turns.find((turn) => turn.id === runId && turn.role === 'assistant');
+  if (!assistant) return false;
+
+  if (event.type === 'delta' || event.type === 'done') {
+    assistant.content = String(event.content ?? '').slice(0, 1_000_000);
+    if (event.type === 'done') delete assistant.error;
+    await saveTurns(env, chatId, runId, turns, event.type === 'done');
+    return true;
+  }
+  if (event.type === 'error') {
+    assistant.error = String(event.error || 'The agent stopped unexpectedly.').slice(0, 1000);
+    if (!assistant.content) assistant.content = 'I couldn’t complete this request.';
+    await saveTurns(env, chatId, runId, turns, true);
+    return true;
+  }
+  return false;
+}
