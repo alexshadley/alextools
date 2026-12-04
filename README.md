@@ -38,6 +38,15 @@ tofu -chdir=infra plan -out=release.tfplan
 tofu -chdir=infra apply release.tfplan
 ```
 
+### Continuous deployment
+
+`.github/workflows/ci.yml` lints and builds every push and pull request, and checks `tofu fmt` and `tofu validate`. Pull requests from this repository also run `tofu plan` in the `Plan` environment and post the plan to the job summary. Pushes to `main` apply in the `Production` environment, which only `main` can deploy to, then smoke-test `alextools.io`.
+
+The repository variable `CLOUDFLARE_ACCOUNT_ID` holds the account ID. Each environment needs these secrets.
+
+- `CLOUDFLARE_API_TOKEN`. `Production` needs the deploy permissions listed above. `Plan` needs only the read equivalents.
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. Issue an R2 API token scoped to `alextools-tofu-state`. `Production` needs Object Read & Write. `Plan` needs Object Read only.
+
 Vercel is the registrar for `alextools.io`. The assigned Cloudflare nameservers are `heather.ns.cloudflare.com` and `ned.ns.cloudflare.com`. OpenTofu uses the production zone ID by default.
 
 The game proxy uses the DNS-only A record `releases.alextools.io` pointing to `143.198.244.74` so all three origin ports remain reachable.
