@@ -1,5 +1,3 @@
-'use client';
-
 import type { Zone, ZoneKey } from '../lib/bac';
 
 export const inputClass =

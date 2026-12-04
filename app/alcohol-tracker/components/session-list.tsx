@@ -1,7 +1,3 @@
-'use client';
-
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { estimate, zoneFor } from '../lib/bac';
 import { createSession, useHydrated, useProfile, useSessions } from '../lib/storage';
 import { ProfileForm } from './profile-form';
@@ -12,12 +8,11 @@ export function SessionList() {
   const hydrated = useHydrated();
   const sessions = useSessions();
   const profile = useProfile();
-  const router = useRouter();
   const [now] = useNow();
 
   const start = () => {
     const s = createSession();
-    router.push(`/alcohol-tracker/session/${s.id}`);
+    location.assign(`/alcohol-tracker/session/${s.id}`);
   };
 
   return (
@@ -43,7 +38,7 @@ export function SessionList() {
               const total = s.drinks.reduce((sum, d) => sum + d.standardDrinks, 0);
               return (
                 <li key={s.id}>
-                  <Link
+                  <a
                     href={`/alcohol-tracker/session/${s.id}`}
                     className="flex items-center gap-3 px-4 py-3 hover:bg-zinc-100"
                   >
@@ -68,7 +63,7 @@ export function SessionList() {
                     ) : (
                       <span className="text-zinc-400">›</span>
                     )}
-                  </Link>
+                  </a>
                 </li>
               );
             })}

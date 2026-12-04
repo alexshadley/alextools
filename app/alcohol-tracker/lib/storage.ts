@@ -1,5 +1,3 @@
-'use client';
-
 // All data lives in localStorage so the app works fully offline as a PWA.
 // A tiny pub/sub lets every mounted component re-render on any write.
 

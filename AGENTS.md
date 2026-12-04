@@ -1,17 +1,7 @@
-# Project identity
+# Alextools
 
-Refer to this app as **Alextools**. The GitHub repository is `alexshadley/alextools`, and the linked Vercel project is `alextools`.
+The GitHub repository is `alexshadley/alextools`. Orca worktree names identify local checkouts.
 
-Orca worktree folder names such as `limpet` and `cod` identify local checkouts. If the project name is unclear, check the Git remote and the app title in `app/layout.tsx`.
+Alextools runs a JavaScript Cloudflare Worker with a React frontend. Use pnpm for local development and OpenTofu in `infra/` to deploy the Worker and its static assets. Production runs at `alextools.io`.
 
-<!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
-
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
-<!-- END:nextjs-agent-rules -->
-
-# Database migrations
-
-This project is pre-production. Use `pnpm db:push` to sync schema changes directly to the database — no need to generate migration files. Skip `db:generate`/`db:migrate` unless explicitly asked.
-
-If `db:push` hits a TTY prompt (e.g. a table rename/drop conflict), resolve the conflict directly via SQL (drop/rename the table) and re-run push, rather than trying to feed input to the prompt.
+Alcohol Tracker persists data in browser localStorage. Use Cloudflare D1 for future server-side database features.
