@@ -1,3 +1,5 @@
+import { listDrafts } from './fetch-drafts.js';
+
 function parseTurns(value) {
   try {
     const turns = JSON.parse(value);
@@ -26,7 +28,9 @@ export async function findChat(env, id, email) {
   const row = await env.DB.prepare(
     'SELECT * FROM chats WHERE id = ? AND user_email = ?',
   ).bind(id, email).first();
-  return chatFromRow(row);
+  const chat = chatFromRow(row);
+  if (chat) chat.drafts = await listDrafts(env, id);
+  return chat;
 }
 
 async function saveTurns(env, chatId, runId, turns, finished) {

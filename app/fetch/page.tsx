@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { type Draft, DraftsPane } from './drafts';
 import Facts from './facts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
-import { api, mono, serif, Spinner } from './ui';
+import { api, chatTime, mono, serif, Spinner } from './ui';
 
 type Step =
   | { id: string; kind: 'thinking'; content: string }
@@ -32,7 +33,7 @@ type ChatSummary = {
   updatedAt: string;
 };
 
-type Chat = ChatSummary & { turns: Turn[] };
+type Chat = ChatSummary & { turns: Turn[]; drafts: Draft[] };
 type Gmail = { emailAddress?: string; messagesTotal?: number; error?: string | { message: string } };
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap';
@@ -40,7 +41,8 @@ const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500
 const TOOL_LABELS: Record<string, string> = {
   gmail_search: 'Search Gmail',
   gmail_read: 'Read email',
-  gmail_create_draft: 'Create draft',
+  create_email_draft: 'Write draft',
+  update_email_draft: 'Revise draft',
   facts_record: 'Save fact',
   facts_update: 'Update fact',
   facts_delete: 'Delete fact',
@@ -104,15 +106,6 @@ function StepView({ step, live }: { step: Step; live: boolean }) {
   );
 }
 
-function chatTime(value: string) {
-  const date = new Date(value);
-  const today = new Date();
-  if (date.toDateString() === today.toDateString()) {
-    return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  }
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
 export default function Fetch() {
   const user = document.querySelector<HTMLMetaElement>('meta[name="fetch-user"]')?.content;
   const [gmail, setGmail] = useState<Gmail | null>(null);
@@ -128,6 +121,7 @@ export default function Fetch() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
   const [view, setView] = useState<'chat' | 'facts'>(() => new URLSearchParams(location.search).get('view') === 'facts' ? 'facts' : 'chat');
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -160,6 +154,7 @@ export default function Fetch() {
     setShowJobs(false);
     setError('');
     setSidebarOpen(false);
+    setDraftsOpen(false);
     setView('chat');
     const url = new URL(location.href);
     if (id) url.searchParams.set('chat', id);
@@ -269,6 +264,16 @@ export default function Fetch() {
     bottomRef.current?.scrollIntoView({ block: 'end' });
   }, [activeChat]);
 
+  const updateDraft = useCallback((draft: Draft) => {
+    setActiveChat((chat) => chat?.drafts.some((item) => item.id === draft.id)
+      ? { ...chat, drafts: chat.drafts.map((item) => item.id === draft.id ? draft : item) }
+      : chat);
+  }, []);
+
+  const removeDraft = useCallback((id: string) => {
+    setActiveChat((chat) => chat && { ...chat, drafts: chat.drafts.filter((item) => item.id !== id) });
+  }, []);
+
   const newChat = async () => {
     try {
       setError('');
@@ -319,6 +324,8 @@ export default function Fetch() {
   const activeJobs = jobs.filter((job) => !job.deletedAt);
   const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
   const running = visibleChat?.status === 'running';
+  const drafts = visibleChat?.drafts ?? [];
+  const unsentDrafts = drafts.filter((draft) => draft.status !== 'sent').length;
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
     total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
   ), 0);
@@ -326,7 +333,7 @@ export default function Fetch() {
   const suggestions = ['Summarize my unread email', 'Find receipts from this month', 'Draft a reply to my latest message'];
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-[#fff7f4] text-[#121212]">
+    <div className="relative flex h-dvh overflow-hidden bg-[#fff7f4] text-[#121212]">
       <link rel="stylesheet" precedence="default" href={FONTS} />
       {sidebarOpen && <button aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} className="absolute inset-0 z-20 bg-[#121212]/30 md:hidden" />}
       <aside className={`absolute inset-y-0 left-0 z-30 flex w-80 shrink-0 flex-col border-r border-[#121212] bg-[#fff7f4] transition-transform md:relative md:w-[340px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
@@ -399,6 +406,7 @@ export default function Fetch() {
               ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From scheduled job <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open job'}</span> →</button>
               : <span>Words by <span className="font-medium">You</span> &amp; <span className="font-medium">Fetch</span><span className="font-light"> · DeepSeek V4.1 Flash · Gmail</span></span>}
             {running && <span className="ml-auto flex items-center gap-2 bg-[#f4d06f] px-3 py-1"><Spinner /><span className="hidden sm:inline">{visibleChat.statusDetail || 'Working…'}</span></span>}
+            {drafts.length > 0 && <button onClick={() => setDraftsOpen(true)} className={`${running ? '' : 'ml-auto '}shrink-0 bg-[#121212] px-3 py-1 text-[#f4d06f] xl:hidden`}>{unsentDrafts ? `${unsentDrafts} ${unsentDrafts === 1 ? 'draft' : 'drafts'}` : 'Drafts'} →</button>}
           </div>
         </header>
 
@@ -408,7 +416,7 @@ export default function Fetch() {
               <div className="border border-[#121212] bg-[#f4d06f]">
                 <div className="px-8 pt-8 pb-6">
                   <h2 className="text-3xl font-semibold" style={serif}>What can Fetch bring you?</h2>
-                  <p className="mt-3 text-lg leading-snug" style={serif}>Ask about your inbox, find an old conversation, or have a Gmail draft ready for review.</p>
+                  <p className="mt-3 text-lg leading-snug" style={serif}>Ask about your inbox, find an old conversation, or have an email drafted for you to review and send.</p>
                 </div>
                 <div className="border-t border-[#121212]">{suggestions.map((suggestion) => (
                   <button key={suggestion} onClick={() => setMessage(suggestion)} className="flex w-full items-center justify-between border-b border-[#121212] px-8 py-3 text-left text-sm font-medium tracking-wide last:border-b-0 hover:bg-[#121212] hover:text-[#f4d06f]" style={mono}>
@@ -479,6 +487,17 @@ export default function Fetch() {
         </div>
         </>}
       </main>}
+
+      {visibleChat && !showJobs && view === 'chat' && drafts.length > 0 && (
+        <DraftsPane
+          chatId={visibleChat.id}
+          drafts={drafts}
+          open={draftsOpen}
+          onClose={() => setDraftsOpen(false)}
+          onChange={updateDraft}
+          onRemove={removeDraft}
+        />
+      )}
     </div>
   );
 }
