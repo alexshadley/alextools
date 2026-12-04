@@ -13,6 +13,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  "triggers": { "crons": ["*/10 * * * *"] },
   "workflows": [
     {
       "name": "fetch-agent",
