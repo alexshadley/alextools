@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Draft, DraftsPane } from './drafts';
-import { api, chatTime, mono, serif, Spinner } from './ui';
+import Facts from './facts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
+import { api, chatTime, mono, serif, Spinner } from './ui';
 
 type Step =
   | { id: string; kind: 'thinking'; content: string }
@@ -42,6 +43,9 @@ const TOOL_LABELS: Record<string, string> = {
   gmail_read: 'Read email',
   create_email_draft: 'Write draft',
   update_email_draft: 'Revise draft',
+  facts_record: 'Save fact',
+  facts_update: 'Update fact',
+  facts_delete: 'Delete fact',
   schedule_job_create: 'Schedule job',
 };
 
@@ -118,6 +122,7 @@ export default function Fetch() {
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [view, setView] = useState<'chat' | 'facts'>(() => new URLSearchParams(location.search).get('view') === 'facts' ? 'facts' : 'chat');
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -150,6 +155,7 @@ export default function Fetch() {
     setError('');
     setSidebarOpen(false);
     setDraftsOpen(false);
+    setView('chat');
     const url = new URL(location.href);
     if (id) url.searchParams.set('chat', id);
     else url.searchParams.delete('chat');
@@ -160,6 +166,7 @@ export default function Fetch() {
 
   const openJobs = useCallback((id: string | null) => {
     setShowJobs(true);
+    setView('chat');
     setJobId(id);
     setSidebarOpen(false);
     const url = new URL(location.href);
@@ -168,6 +175,16 @@ export default function Fetch() {
     else url.searchParams.delete('job');
     history.replaceState(null, '', url);
   }, []);
+
+  const openFacts = () => {
+    setView('facts');
+    setShowJobs(false);
+    setSidebarOpen(false);
+    const url = new URL(location.href);
+    url.searchParams.set('view', 'facts');
+    url.searchParams.delete('job');
+    history.replaceState(null, '', url);
+  };
 
   const createChat = useCallback(async () => {
     const data = await api<{ chat: Chat }>('/fetch/api/chats', { method: 'POST' });
@@ -333,11 +350,14 @@ export default function Fetch() {
         <button onClick={() => openJobs(null)} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           Scheduled jobs <span className="font-light">{activeJobs.length}</span>
         </button>
+        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
+          What Fetch knows about you <span aria-hidden="true">→</span>
+        </button>
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
               : chats.map((chat) => (
-                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id && !showJobs ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
+                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id && !showJobs && view === 'chat' ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
                   <span className="block px-5 pt-4 pb-3 text-[1.15rem] leading-tight font-semibold" style={serif}>{chat.title}</span>
                   <span className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                     {chat.status === 'running'
@@ -364,7 +384,7 @@ export default function Fetch() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
         {showJobs ? <>
           <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
             <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
@@ -466,9 +486,9 @@ export default function Fetch() {
           </div>
         </div>
         </>}
-      </main>
+      </main>}
 
-      {visibleChat && !showJobs && drafts.length > 0 && (
+      {visibleChat && !showJobs && view === 'chat' && drafts.length > 0 && (
         <DraftsPane
           chatId={visibleChat.id}
           drafts={drafts}

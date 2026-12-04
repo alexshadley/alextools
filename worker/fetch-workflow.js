@@ -3,6 +3,7 @@ import { openSession } from './fetch-crypto.js';
 import {
   describeDrafts, DRAFT_TOOL_STATUSES, DRAFT_TOOLS, executeDraftTool, listDrafts,
 } from './fetch-drafts.js';
+import { executeFactTool, FACT_TOOL_STATUSES, FACT_TOOLS, factsPrompt, listFacts } from './fetch-facts.js';
 import { applyRunEvent } from './fetch-store.js';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
@@ -14,7 +15,7 @@ const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
 };
-const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS, ...SCHEDULE_TOOLS];
+const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS, ...SCHEDULE_TOOLS, ...FACT_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail tools.
 You can search Gmail, read messages, and write email drafts. Drafts appear in a panel beside
 the chat, where the user reviews, edits, and sends them; you cannot send email yourself.
@@ -25,7 +26,17 @@ Write job instructions so they make sense on their own, because each run starts 
 Use tools when needed. Never claim an action succeeded unless its tool succeeded.
 When a tool fails, explain the useful non-sensitive error and a reasonable next step.
 Do not request or reveal access tokens or secrets.
-For ordinary conversation, respond helpfully without tools.`;
+For ordinary conversation, respond helpfully without tools.
+
+You keep a list of facts about the user, shown at the end of these instructions.
+When you need information about the user that you don't have and the facts don't cover
+(their address, employer, family, travel plans, accounts, preferences, and so on), first try
+to infer it by searching and reading their Gmail before asking them.
+When you find or are told a durable fact about the user, record it with facts_record so it is
+available in future conversations. Keep each fact short, specific, and self-contained, and
+include when it was true if it may change. Don't record a fact the list already has.
+If a fact turns out to be wrong or outdated, fix it with facts_update or remove it with
+facts_delete. Never record passwords, verification codes, or other secrets.`;
 
 function systemPrompt(timeZone, now) {
   const zone = timeZone || 'UTC';
@@ -92,6 +103,12 @@ function toolCallsFrom(fragments, iteration) {
     ...call,
     id: call.id || `call_${iteration}_${index}`,
   }));
+}
+
+function statusFor(name) {
+  if (Object.hasOwn(DRAFT_TOOL_STATUSES, name)) return DRAFT_TOOL_STATUSES[name];
+  if (SCHEDULE_TOOL_NAMES.has(name)) return 'Scheduling job…';
+  return FACT_TOOL_STATUSES[name] || toolStatus(name);
 }
 
 async function callModel(env, chatId, runId, messages, iteration) {
@@ -214,12 +231,19 @@ async function executeToolOnce(env, context, call, getAccessToken) {
       VALUES (?, ?, ?, 'running', ?)
     `).bind(runId, call.id, name, new Date().toISOString()).run();
   }
-  // Draft tools are safe to retry: a draft's ID derives from its run and tool call.
-  const result = Object.hasOwn(DRAFT_TOOL_STATUSES, name)
-    ? await executeDraftTool(env, { ...context, callId: call.id }, name, call.function.arguments)
-    : SCHEDULE_TOOL_NAMES.has(name)
-      ? await executeScheduleTool(env, { ...context, toolCallId: call.id }, name, call.function.arguments)
-      : await executeGmailTool(name, call.function.arguments, await getAccessToken());
+  // Fact and draft tools are safe to retry: new rows take IDs derived from the run and tool call.
+  let result;
+  if (name.startsWith('facts_')) {
+    result = await executeFactTool(env, context.email, name, call.function.arguments, {
+      newFactId: `${runId}:${call.id}`, chatId: context.chatId,
+    });
+  } else if (Object.hasOwn(DRAFT_TOOL_STATUSES, name)) {
+    result = await executeDraftTool(env, { ...context, callId: call.id }, name, call.function.arguments);
+  } else if (SCHEDULE_TOOL_NAMES.has(name)) {
+    result = await executeScheduleTool(env, { ...context, toolCallId: call.id }, name, call.function.arguments);
+  } else {
+    result = await executeGmailTool(name, call.function.arguments, await getAccessToken());
+  }
   await env.DB.prepare(`
     UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
     WHERE run_id = ? AND tool_call_id = ?
@@ -243,8 +267,17 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
 
     try {
       const drafts = await step.do('load-drafts', STEP_CONFIG, () => listDrafts(this.env, chatId));
+      // The chat's owner scopes the facts shown to and edited by this run.
+      const { email, facts } = await step.do('load-facts', STEP_CONFIG, async () => {
+        const row = await this.env.DB.prepare('SELECT user_email FROM chats WHERE id = ?').bind(chatId).first();
+        const owner = row?.user_email ?? '';
+        return { email: owner, facts: owner ? await listFacts(this.env, owner) : [] };
+      });
       const messages = [
-        { role: 'system', content: `${systemPrompt(timeZone, now)}\n\n${describeDrafts(drafts)}` },
+        {
+          role: 'system',
+          content: `${systemPrompt(timeZone, now)}\n\n${describeDrafts(drafts)}\n\n${factsPrompt(facts)}`,
+        },
         ...history.map((turn) => ({ role: turn.role, content: turn.content })),
       ];
       for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
@@ -272,15 +305,12 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
           const call = completion.toolCalls[index];
           const result = await step.do(`tool-${iteration}-${index}`, STEP_CONFIG, async () => {
             await applyRunEvent(this.env, chatId, runId, {
-              type: 'status',
-              detail: Object.hasOwn(DRAFT_TOOL_STATUSES, call.function.name)
-                ? DRAFT_TOOL_STATUSES[call.function.name]
-                : SCHEDULE_TOOL_NAMES.has(call.function.name) ? 'Scheduling job…' : toolStatus(call.function.name),
+              type: 'status', detail: statusFor(call.function.name),
             });
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, status: 'running' }],
             });
-            const output = await executeToolOnce(this.env, { chatId, runId, timeZone }, call, accessToken);
+            const output = await executeToolOnce(this.env, { chatId, runId, timeZone, email }, call, accessToken);
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, ...toolStepResult(output) }],
             });
