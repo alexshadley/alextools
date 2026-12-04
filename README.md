@@ -1,6 +1,6 @@
 # Alextools
 
-A React frontend built with Vite and served by a JavaScript Cloudflare Worker at `alextools.io`. The Worker proxies Space Town under `/space-town` and streams the Windows launchers for `/space-roguelike` and `/dungeon-game`. Alcohol Tracker stores sessions and profiles in localStorage on the visitor's device and caches its UI for offline use. Fetch stores chats in D1 and runs durable Gmail-capable agents in Cloudflare Workflows.
+A React frontend built with Vite and served by a JavaScript Cloudflare Worker at `alextools.io`. The Worker proxies Space Town under `/space-town` and streams the Windows launchers for `/space-roguelike` and `/dungeon-game`. Alcohol Tracker stores sessions and profiles in localStorage on the visitor's device and caches its UI for offline use. Arborcade, a deckbuilding roguelike, runs entirely in the browser at `/arborcade` and saves the current run in localStorage. Fetch stores chats in D1 and runs durable Gmail-capable agents in Cloudflare Workflows.
 
 ## Local development
 

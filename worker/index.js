@@ -206,7 +206,8 @@ export default {
       if (!fetchUser) return Response.redirect(new URL('/fetch/login', url), 302);
     }
     const tracker = /^\/alcohol-tracker(?:\/session\/[^/]+(?:\/add)?)?$/.test(path);
-    const title = tracker ? 'Alcohol Tracker' : fetchUser ? 'Fetch' : games.get(path)?.title;
+    const arborcade = path === '/arborcade';
+    const title = tracker ? 'Alcohol Tracker' : fetchUser ? 'Fetch' : arborcade ? 'Arborcade' : games.get(path)?.title;
     if (path && !title) return new Response('Page not found', { status: 404 });
     url.pathname = '/index.html';
     const shell = await env.ASSETS.fetch(new Request(url, { method: request.method }));
@@ -221,6 +222,11 @@ export default {
     if (tracker) html.on('head', {
       element(el) {
         el.append('<link rel="manifest" href="/alcohol-tracker/manifest.webmanifest"><link rel="apple-touch-icon" href="/alcohol-tracker/icon-180.png"><meta name="theme-color" content="#ffffff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Drinks"><meta name="description" content="Log drinks and estimate blood alcohol content over time">', { html: true });
+      },
+    });
+    if (arborcade) html.on('head', {
+      element(el) {
+        el.append('<meta name="description" content="A small deckbuilding roguelike."><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Geist+Mono:wght@100..900&display=swap">', { html: true });
       },
     });
     if (fetchUser) html.on('head', {
