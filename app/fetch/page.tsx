@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Facts from './facts';
 import Markdown from './markdown';
+import { api, mono, serif, Spinner } from './ui';
 
 type Step =
   | { id: string; kind: 'thinking'; content: string }
@@ -30,27 +32,15 @@ type ChatSummary = {
 type Chat = ChatSummary & { turns: Turn[] };
 type Gmail = { emailAddress?: string; messagesTotal?: number; error?: string | { message: string } };
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Something went wrong.');
-  return data;
-}
-
-// Styled after Works in Progress (worksinprogress.co): cream paper, 1px near-black rules,
-// yellow highlight, serif headlines with mono labels, and no rounded corners.
-const mono = { fontFamily: '"DM Mono", ui-monospace, monospace' };
-const serif = { fontFamily: '"Newsreader", Georgia, serif' };
 const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap';
-
-function Spinner({ className = '' }: { className?: string }) {
-  return <span className={`inline-block size-2.5 shrink-0 animate-spin border-[1.5px] border-current border-r-transparent ${className}`} aria-label="Working" />;
-}
 
 const TOOL_LABELS: Record<string, string> = {
   gmail_search: 'Search Gmail',
   gmail_read: 'Read email',
   gmail_create_draft: 'Create draft',
+  facts_record: 'Save fact',
+  facts_update: 'Update fact',
+  facts_delete: 'Delete fact',
 };
 
 function parseJson(value: string | undefined) {
@@ -131,6 +121,7 @@ export default function Fetch() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [view, setView] = useState<'chat' | 'facts'>(() => new URLSearchParams(location.search).get('view') === 'facts' ? 'facts' : 'chat');
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -152,11 +143,21 @@ export default function Fetch() {
     setActiveId(id);
     setError('');
     setSidebarOpen(false);
+    setView('chat');
     const url = new URL(location.href);
+    url.searchParams.delete('view');
     if (id) url.searchParams.set('chat', id);
     else url.searchParams.delete('chat');
     history.replaceState(null, '', url);
   }, []);
+
+  const openFacts = () => {
+    setView('facts');
+    setSidebarOpen(false);
+    const url = new URL(location.href);
+    url.searchParams.set('view', 'facts');
+    history.replaceState(null, '', url);
+  };
 
   const createChat = useCallback(async () => {
     const data = await api<{ chat: Chat }>('/fetch/api/chats', { method: 'POST' });
@@ -296,11 +297,14 @@ export default function Fetch() {
         <button onClick={() => void newChat()} className="flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide hover:bg-[#121212] hover:text-[#fff7f4]" style={mono}>
           New chat <span aria-hidden="true">+</span>
         </button>
+        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#121212] hover:text-[#fff7f4]'}`} style={mono}>
+          What Fetch knows about you <span aria-hidden="true">→</span>
+        </button>
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
               : chats.map((chat) => (
-                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${activeId === chat.id ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
+                <button key={chat.id} onClick={() => openChat(chat.id)} className={`block w-full border-b border-[#121212] text-left ${view === 'chat' && activeId === chat.id ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
                   <span className="block px-5 pt-4 pb-3 text-[1.15rem] leading-tight font-semibold" style={serif}>{chat.title}</span>
                   <span className="flex border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
                     {chat.status === 'running'
@@ -325,7 +329,7 @@ export default function Fetch() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
           <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
           <h1 className="line-clamp-2 text-3xl leading-tight font-semibold md:text-4xl" style={serif}>{visibleChat?.title || 'New chat'}</h1>
@@ -410,7 +414,7 @@ export default function Fetch() {
             </div>
           </div>
         </div>
-      </main>
+      </main>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { openSession } from './fetch-crypto.js';
 import { applyRunEvent } from './fetch-store.js';
+import { executeFactTool, FACT_TOOL_STATUSES, FACT_TOOLS, factsPrompt, listFacts } from './fetch-facts.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
 const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash';
@@ -10,12 +11,23 @@ const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
 };
+const TOOLS = [...GMAIL_TOOLS, ...FACT_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail tools.
 You can search Gmail, read messages, and create Gmail drafts. You cannot send email.
 Use tools when needed. Never claim an action succeeded unless its tool succeeded.
 When a tool fails, explain the useful non-sensitive error and a reasonable next step.
 Do not request or reveal access tokens or secrets.
-For ordinary conversation, respond helpfully without tools.`;
+For ordinary conversation, respond helpfully without tools.
+
+You keep a list of facts about the user, shown at the end of these instructions.
+When you need information about the user that you don't have and the facts don't cover
+(their address, employer, family, travel plans, accounts, preferences, and so on), first try
+to infer it by searching and reading their Gmail before asking them.
+When you find or are told a durable fact about the user, record it with facts_record so it is
+available in future conversations. Keep each fact short, specific, and self-contained, and
+include when it was true if it may change. Don't record a fact the list already has.
+If a fact turns out to be wrong or outdated, fix it with facts_update or remove it with
+facts_delete. Never record passwords, verification codes, or other secrets.`;
 
 function safeError(error) {
   if (error instanceof Error && error.message.startsWith('Fetch:')) return error.message.slice(7);
@@ -73,6 +85,10 @@ function toolCallsFrom(fragments, iteration) {
   }));
 }
 
+function statusFor(name) {
+  return FACT_TOOL_STATUSES[name] || toolStatus(name);
+}
+
 async function callModel(env, chatId, runId, messages, iteration) {
   if (!env.DEEPINFRA_API_KEY) throw new Error('Fetch: The model service is not configured.');
   await applyRunEvent(env, chatId, runId, { type: 'status', detail: 'Thinking…' });
@@ -85,7 +101,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
     body: JSON.stringify({
       model: MODEL,
       messages,
-      tools: GMAIL_TOOLS,
+      tools: TOOLS,
       tool_choice: 'auto',
       reasoning_effort: 'medium',
       stream: true,
@@ -179,7 +195,7 @@ function toolStepResult(output) {
   return { status: failed ? 'error' : 'done', result };
 }
 
-async function executeToolOnce(env, runId, call, getAccessToken) {
+async function executeToolOnce(env, { chatId, runId, email }, call, getAccessToken) {
   const existing = await env.DB.prepare(
     'SELECT status, result_json FROM workflow_tool_results WHERE run_id = ? AND tool_call_id = ?',
   ).bind(runId, call.id).first();
@@ -203,7 +219,12 @@ async function executeToolOnce(env, runId, call, getAccessToken) {
       VALUES (?, ?, ?, 'running', ?)
     `).bind(runId, call.id, name, now).run();
   }
-  const result = await executeGmailTool(name, call.function.arguments, await getAccessToken());
+  const result = name.startsWith('facts_')
+    // A recorded fact's id derives from the tool call so a retried step doesn't save it twice.
+    ? await executeFactTool(env, email, name, call.function.arguments, {
+      newFactId: `${runId}:${call.id}`, chatId,
+    })
+    : await executeGmailTool(name, call.function.arguments, await getAccessToken());
   await env.DB.prepare(`
     UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
     WHERE run_id = ? AND tool_call_id = ?
@@ -214,12 +235,19 @@ async function executeToolOnce(env, runId, call, getAccessToken) {
 export class FetchAgentWorkflow extends WorkflowEntrypoint {
   async run(event, step) {
     const { chatId, runId, turns } = event.payload;
+    // Runs started before facts existed have no email in their payload.
+    const email = event.payload.email ?? (await step.do('load-email', STEP_CONFIG, async () => {
+      const row = await this.env.DB.prepare('SELECT user_email FROM chats WHERE id = ?').bind(chatId).first();
+      return row?.user_email ?? '';
+    }));
+    const facts = await step.do('load-facts', STEP_CONFIG, () => listFacts(this.env, email));
     const history = turns.filter((turn, index) => (
       index !== turns.length - 1 || turn.role !== 'assistant' || turn.content.trim()
     ));
-    const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history.map((turn) => ({
-      role: turn.role, content: turn.content,
-    }))];
+    const messages = [
+      { role: 'system', content: `${SYSTEM_PROMPT}\n\n${factsPrompt(facts)}` },
+      ...history.map((turn) => ({ role: turn.role, content: turn.content })),
+    ];
     let googleToken;
     const accessToken = async () => {
       if (!googleToken || googleToken.expiresAt < Date.now()) {
@@ -254,12 +282,12 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
           const call = completion.toolCalls[index];
           const result = await step.do(`tool-${iteration}-${index}`, STEP_CONFIG, async () => {
             await applyRunEvent(this.env, chatId, runId, {
-              type: 'status', detail: toolStatus(call.function.name),
+              type: 'status', detail: statusFor(call.function.name),
             });
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, status: 'running' }],
             });
-            const output = await executeToolOnce(this.env, runId, call, accessToken);
+            const output = await executeToolOnce(this.env, { chatId, runId, email }, call, accessToken);
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, ...toolStepResult(output) }],
             });

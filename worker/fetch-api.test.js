@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { handleFetchApi } from './fetch-api.js';
+import { executeFactTool, factsPrompt, listFacts } from './fetch-facts.js';
 import { applyRunEvent } from './fetch-store.js';
 
 const EMAIL = 'alex@example.com';
 
 function setup(t, { signedIn = true, failStart = false } = {}) {
   const database = new DatabaseSync(':memory:');
-  for (const migration of ['0001_create_chats.sql', '0002_encrypt_workflow_oauth.sql']) {
+  for (const migration of ['0001_create_chats.sql', '0002_encrypt_workflow_oauth.sql', '0003_create_user_facts.sql']) {
     database.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
   t.after(() => database.close());
@@ -95,6 +96,7 @@ test('separate chats create independent Workflows without exposing OAuth tokens'
   assert.equal(app.calls.length, 2);
   assert.notEqual(app.calls[0].id, app.calls[1].id);
   assert.equal(app.calls[0].params.chatId, first.id);
+  assert.equal(app.calls[0].params.email, EMAIL);
   assert.equal(app.calls[1].params.chatId, second.id);
   assert.equal(app.calls[0].params.accessToken, undefined);
   assert.equal(app.calls[0].params.refreshToken, undefined);
@@ -224,4 +226,64 @@ test('model costs are recorded per call, replacing retried calls', async (t) => 
   await app.callback(chat, { runId, type: 'done', content: 'Done.' });
 
   assert.deepEqual((await app.get(chat)).turns.at(-1).costs, { 'model-0': 0.005, 'model-1': 0.002 });
+});
+
+test('users can list, add, edit, soft-delete, and restore facts', async (t) => {
+  const app = setup(t);
+  const send = async (path, method, body) => {
+    const response = await app.call(path, {
+      method,
+      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+
+  const created = await send('/fetch/api/facts', 'POST', { content: '  Lives in   Brooklyn ' });
+  assert.equal(created.status, 201);
+  const { fact } = created.data;
+  assert.equal(fact.content, 'Lives in Brooklyn');
+  assert.equal(fact.source, 'user');
+  assert.equal((await send('/fetch/api/facts', 'POST', { content: '   ' })).status, 400);
+
+  const edited = await send(`/fetch/api/facts/${fact.id}`, 'PATCH', { content: 'Lives in Queens' });
+  assert.equal(edited.data.fact.content, 'Lives in Queens');
+
+  const deleted = await send(`/fetch/api/facts/${fact.id}`, 'DELETE');
+  assert.ok(deleted.data.fact.deletedAt);
+  assert.equal((await listFacts(app.env, EMAIL)).length, 0);
+  const all = await send('/fetch/api/facts', 'GET');
+  assert.equal(all.data.facts.length, 1);
+  assert.equal(all.data.facts[0].content, 'Lives in Queens');
+  assert.equal((await send(`/fetch/api/facts/${fact.id}`, 'PATCH', { content: 'Nope' })).status, 409);
+
+  const restored = await send(`/fetch/api/facts/${fact.id}/restore`, 'POST');
+  assert.equal(restored.data.fact.deletedAt, null);
+  assert.equal((await listFacts(app.env, EMAIL))[0].content, 'Lives in Queens');
+  assert.equal((await send('/fetch/api/facts/missing', 'DELETE')).status, 404);
+});
+
+test('facts tools record idempotently, stay scoped to the user, and soft-delete', async (t) => {
+  const app = setup(t);
+  const record = () => executeFactTool(app.env, EMAIL, 'facts_record', '{"fact":"Works at Acme"}', {
+    newFactId: 'run-1:call-1', chatId: 'chat-1',
+  });
+  const first = JSON.parse(await record());
+  assert.deepEqual(first, { recorded: true, fact: { id: 'run-1:call-1', content: 'Works at Acme' } });
+  await record();
+  const facts = await listFacts(app.env, EMAIL);
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].source, 'fetch');
+  assert.equal(facts[0].chatId, 'chat-1');
+  assert.match(factsPrompt(facts), /- run-1:call-1: Works at Acme/);
+
+  const other = JSON.parse(await executeFactTool(app.env, 'someone@example.com', 'facts_delete', '{"fact_id":"run-1:call-1"}'));
+  assert.match(other.error, /No fact/);
+
+  const updated = JSON.parse(await executeFactTool(app.env, EMAIL, 'facts_update', '{"fact_id":"run-1:call-1","fact":"Works at Initech"}'));
+  assert.equal(updated.fact.content, 'Works at Initech');
+  const deleted = JSON.parse(await executeFactTool(app.env, EMAIL, 'facts_delete', '{"fact_id":"run-1:call-1"}'));
+  assert.equal(deleted.deleted, true);
+  assert.equal((await listFacts(app.env, EMAIL)).length, 0);
+  assert.equal((await listFacts(app.env, EMAIL, { includeDeleted: true }))[0].content, 'Works at Initech');
+  assert.match(JSON.parse(await executeFactTool(app.env, EMAIL, 'facts_record', '{"fact":""}')).error, /empty/);
 });
