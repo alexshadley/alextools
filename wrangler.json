@@ -13,6 +13,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  "observability": { "enabled": true },
   "triggers": { "crons": ["*/10 * * * *"] },
   "workflows": [
     {
