@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Jobs, { type Job } from './jobs';
+import Markdown from './markdown';
+
+type Step =
+  | { id: string; kind: 'thinking'; content: string }
+  | { id: string; kind: 'text'; content: string }
+  | { id: string; kind: 'tool'; name: string; arguments: string; status: 'pending' | 'running' | 'done' | 'error'; result?: string };
 
 type Turn = {
   id: string;
@@ -8,6 +14,7 @@ type Turn = {
   createdAt: string;
   error?: string;
   scheduledJobId?: string;
+  steps?: Step[];
 };
 
 type ChatSummary = {
@@ -39,6 +46,70 @@ const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500
 
 function Spinner({ className = '' }: { className?: string }) {
   return <span className={`inline-block size-2.5 shrink-0 animate-spin border-[1.5px] border-current border-r-transparent ${className}`} aria-label="Working" />;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  gmail_search: 'Search Gmail',
+  gmail_read: 'Read email',
+  gmail_create_draft: 'Create draft',
+  schedule_job_create: 'Schedule job',
+};
+
+function parseJson(value: string | undefined) {
+  try {
+    return value ? JSON.parse(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pretty(value: string | undefined) {
+  const parsed = parseJson(value);
+  return parsed === undefined ? value ?? '' : JSON.stringify(parsed, null, 2);
+}
+
+function argsSummary(value: string) {
+  const args = parseJson(value);
+  if (!args || typeof args !== 'object') return value;
+  return Object.entries(args).map(([key, arg]) => `${key}: ${typeof arg === 'string' ? arg : JSON.stringify(arg)}`).join(' · ');
+}
+
+function StepView({ step, live }: { step: Step; live: boolean }) {
+  if (step.kind === 'text') {
+    return <div className="px-4 py-3 text-base leading-relaxed" style={serif}><Markdown>{step.content}</Markdown></div>;
+  }
+  if (step.kind === 'thinking') {
+    return (
+      <details open={live} className="group">
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2 text-[11px] tracking-wide select-none hover:bg-[#f4d06f]/25" style={mono}>
+          {live ? <Spinner /> : <span className="w-2.5 text-center group-open:rotate-90" aria-hidden="true">›</span>}
+          <span className="font-medium">Thinking</span>
+          {!live && <span className="truncate font-light group-open:hidden">{step.content.replace(/\s+/g, ' ').slice(0, 120)}</span>}
+        </summary>
+        <p className="whitespace-pre-wrap border-t border-dashed border-[#121212]/40 px-4 py-3 text-[0.95rem] leading-relaxed text-[#121212]/70 italic" style={serif}>{step.content}</p>
+      </details>
+    );
+  }
+  const working = live && (step.status === 'pending' || step.status === 'running');
+  const badge = step.status === 'done' ? 'Done' : step.status === 'error' ? 'Failed' : working ? 'Running' : 'Stopped';
+  return (
+    <details className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2 text-[11px] tracking-wide select-none hover:bg-[#f4d06f]/25" style={mono}>
+        {working ? <Spinner /> : <span className="w-2.5 text-center group-open:rotate-90" aria-hidden="true">›</span>}
+        <span className="shrink-0 font-medium">{TOOL_LABELS[step.name] ?? step.name}</span>
+        <span className="min-w-0 truncate font-light">{argsSummary(step.arguments)}</span>
+        <span className={`ml-auto shrink-0 px-2 py-0.5 ${step.status === 'error' ? 'bg-[#f8e6ea] text-[#e20a39]' : step.status === 'done' ? 'bg-[#121212] text-[#f4d06f]' : 'bg-[#f4d06f]'}`}>{badge}</span>
+      </summary>
+      <div className="border-t border-dashed border-[#121212]/40 px-4 py-3 text-[11px]" style={mono}>
+        <div className="mb-1 font-medium tracking-wide">Arguments</div>
+        <pre className="overflow-x-auto whitespace-pre-wrap break-words font-light">{pretty(step.arguments)}</pre>
+        {step.result !== undefined && <>
+          <div className="mt-3 mb-1 font-medium tracking-wide">Result</div>
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-light">{pretty(step.result)}</pre>
+        </>}
+      </div>
+    </details>
+  );
 }
 
 function chatTime(value: string) {
@@ -337,19 +408,26 @@ export default function Fetch() {
             </div>
           ) : (
             <div className="mx-auto max-w-3xl px-6 py-8 md:px-10">
-              <div className="flex flex-col gap-8">{visibleChat.turns.map((turn) => (
+              <div className="flex flex-col gap-8">{visibleChat.turns.map((turn, turnIndex) => {
+                const live = running && turnIndex === visibleChat.turns.length - 1;
+                const steps = turn.steps ?? [];
+                return (
                 <article key={turn.id} className={turn.role === 'user' ? 'ml-auto max-w-[85%] border border-[#121212]' : 'max-w-[85%]'}>
                   {turn.role === 'user' ? <>
                     <div className="border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>Words by <span className="font-medium">{turn.scheduledJobId ? 'Schedule' : 'You'}</span></div>
                     <p className="whitespace-pre-wrap px-4 py-3 text-[1.05rem] leading-relaxed" style={serif}>{turn.content}</p>
                   </> : <>
                     <div className="mb-1 text-[11px] tracking-wide" style={mono}>Words by <span className="font-medium">Fetch</span></div>
-                    {!turn.content && running ? <div className="flex items-center gap-2 text-xs" style={mono}><Spinner /><span>{visibleChat.statusDetail || 'Thinking…'}</span></div>
-                      : <div className="whitespace-pre-wrap text-[1.15rem] leading-relaxed" style={serif}>{turn.content}</div>}
+                    {steps.length > 0 && <div className="mb-4 divide-y divide-[#121212] border border-[#121212]">
+                      {steps.map((step, index) => <StepView key={step.id} step={step} live={live && (step.kind === 'tool' || (index === steps.length - 1 && !turn.content))} />)}
+                    </div>}
+                    {!turn.content && live ? <div className="flex items-center gap-2 text-xs" style={mono}><Spinner /><span>{visibleChat.statusDetail || 'Thinking…'}</span></div>
+                      : <div className="text-[1.15rem] leading-relaxed" style={serif}><Markdown>{turn.content}</Markdown></div>}
                     {turn.error && <p className="mt-3 border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}>{turn.error}</p>}
                   </>}
                 </article>
-              ))}</div>
+                );
+              })}</div>
               <div ref={bottomRef} className="h-4" />
             </div>
           )}

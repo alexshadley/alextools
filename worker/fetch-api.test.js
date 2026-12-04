@@ -112,3 +112,35 @@ test('Workflow start errors finish the turn and clear OAuth state', async (t) =>
     .bind(chat.id).first();
   assert.equal(cleared.active_oauth_token, null);
 });
+
+test('run steps record thinking and tool calls, upserting by id on retries', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  await app.start(chat);
+  const runId = app.calls[0].id;
+  const thinking = (content) => ({ id: 'thinking-0', kind: 'thinking', content });
+
+  await app.callback(chat, { runId, type: 'delta', content: '', thinking: thinking('Need to') });
+  await app.callback(chat, { runId, type: 'delta', content: 'Let me look.', thinking: thinking('Need to search.') });
+  await app.callback(chat, {
+    runId, type: 'step', content: '', steps: [
+      { id: 'text-0', kind: 'text', content: 'Let me look.' },
+      { id: 'call-1', kind: 'tool', name: 'gmail_search', arguments: '{"query":"is:unread"}', status: 'pending' },
+    ],
+  });
+  await app.callback(chat, { runId, type: 'step', steps: [{ id: 'call-1', status: 'running' }] });
+  await app.callback(chat, { runId, type: 'step', steps: [{ id: 'call-1', status: 'done', result: '{"messages":[]}' }] });
+
+  const turn = (await app.get(chat)).turns.at(-1);
+  assert.equal(turn.content, '');
+  assert.deepEqual(turn.steps.map((step) => step.id), ['thinking-0', 'text-0', 'call-1']);
+  assert.equal(turn.steps[0].content, 'Need to search.');
+  assert.equal(turn.steps[2].name, 'gmail_search');
+  assert.equal(turn.steps[2].status, 'done');
+  assert.equal(turn.steps[2].result, '{"messages":[]}');
+
+  await app.callback(chat, { runId, type: 'done', content: 'No unread mail.' });
+  const finished = (await app.get(chat)).turns.at(-1);
+  assert.equal(finished.content, 'No unread mail.');
+  assert.equal(finished.steps.length, 3);
+});
