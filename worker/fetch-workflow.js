@@ -4,6 +4,7 @@ import {
   describeDrafts, DRAFT_TOOL_STATUSES, DRAFT_TOOLS, executeDraftTool, listDrafts,
 } from './fetch-drafts.js';
 import { applyRunEvent } from './fetch-store.js';
+import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
 const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash';
@@ -13,16 +14,29 @@ const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
 };
-const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS];
+const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS, ...SCHEDULE_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail tools.
 You can search Gmail, read messages, and write email drafts. Drafts appear in a panel beside
 the chat, where the user reviews, edits, and sends them; you cannot send email yourself.
 When the user wants changes to an existing draft, update it rather than creating another.
 When replying to an email, pass its message ID so the reply stays in the same thread.
+You can also create scheduled jobs that start a new chat with startup instructions on a cron schedule.
+Write job instructions so they make sense on their own, because each run starts with no memory of this chat.
 Use tools when needed. Never claim an action succeeded unless its tool succeeded.
 When a tool fails, explain the useful non-sensitive error and a reasonable next step.
 Do not request or reveal access tokens or secrets.
 For ordinary conversation, respond helpfully without tools.`;
+
+function systemPrompt(timeZone, now) {
+  const zone = timeZone || 'UTC';
+  let current;
+  try {
+    current = new Date(now || Date.now()).toLocaleString('en-US', { timeZone: zone, dateStyle: 'full', timeStyle: 'short' });
+  } catch {
+    current = new Date(now || Date.now()).toUTCString();
+  }
+  return `${SYSTEM_PROMPT}\nThe current time is ${current} in the user's time zone, ${zone}.`;
+}
 
 function safeError(error) {
   if (error instanceof Error && error.message.startsWith('Fetch:')) return error.message.slice(7);
@@ -186,7 +200,8 @@ function toolStepResult(output) {
   return { status: failed ? 'error' : 'done', result };
 }
 
-async function executeToolOnce(env, chatId, runId, call, getAccessToken) {
+async function executeToolOnce(env, context, call, getAccessToken) {
+  const { runId } = context;
   const existing = await env.DB.prepare(
     'SELECT status, result_json FROM workflow_tool_results WHERE run_id = ? AND tool_call_id = ?',
   ).bind(runId, call.id).first();
@@ -201,8 +216,10 @@ async function executeToolOnce(env, chatId, runId, call, getAccessToken) {
   }
   // Draft tools are safe to retry: a draft's ID derives from its run and tool call.
   const result = Object.hasOwn(DRAFT_TOOL_STATUSES, name)
-    ? await executeDraftTool(env, { chatId, runId, callId: call.id }, name, call.function.arguments)
-    : await executeGmailTool(name, call.function.arguments, await getAccessToken());
+    ? await executeDraftTool(env, { ...context, callId: call.id }, name, call.function.arguments)
+    : SCHEDULE_TOOL_NAMES.has(name)
+      ? await executeScheduleTool(env, { ...context, toolCallId: call.id }, name, call.function.arguments)
+      : await executeGmailTool(name, call.function.arguments, await getAccessToken());
   await env.DB.prepare(`
     UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
     WHERE run_id = ? AND tool_call_id = ?
@@ -212,7 +229,7 @@ async function executeToolOnce(env, chatId, runId, call, getAccessToken) {
 
 export class FetchAgentWorkflow extends WorkflowEntrypoint {
   async run(event, step) {
-    const { chatId, runId, turns } = event.payload;
+    const { chatId, runId, turns, timeZone, now } = event.payload;
     const history = turns.filter((turn, index) => (
       index !== turns.length - 1 || turn.role !== 'assistant' || turn.content.trim()
     ));
@@ -227,7 +244,7 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
     try {
       const drafts = await step.do('load-drafts', STEP_CONFIG, () => listDrafts(this.env, chatId));
       const messages = [
-        { role: 'system', content: `${SYSTEM_PROMPT}\n\n${describeDrafts(drafts)}` },
+        { role: 'system', content: `${systemPrompt(timeZone, now)}\n\n${describeDrafts(drafts)}` },
         ...history.map((turn) => ({ role: turn.role, content: turn.content })),
       ];
       for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
@@ -257,12 +274,13 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
             await applyRunEvent(this.env, chatId, runId, {
               type: 'status',
               detail: Object.hasOwn(DRAFT_TOOL_STATUSES, call.function.name)
-                ? DRAFT_TOOL_STATUSES[call.function.name] : toolStatus(call.function.name),
+                ? DRAFT_TOOL_STATUSES[call.function.name]
+                : SCHEDULE_TOOL_NAMES.has(call.function.name) ? 'Scheduling job…' : toolStatus(call.function.name),
             });
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, status: 'running' }],
             });
-            const output = await executeToolOnce(this.env, chatId, runId, call, accessToken);
+            const output = await executeToolOnce(this.env, { chatId, runId, timeZone }, call, accessToken);
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, ...toolStepResult(output) }],
             });
