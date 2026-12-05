@@ -25,8 +25,10 @@ type ChatSummary = {
   title: string;
   /** The DeepInfra model id, chosen before the first message and fixed after. */
   model: string;
+  /** Whether the agent is working; separate from progress, which the user sets. */
   status: 'idle' | 'running';
   statusDetail: string | null;
+  progress: 'in_progress' | 'done';
   scheduledJobId: string | null;
   version: number;
   createdAt: string;
@@ -39,6 +41,19 @@ type Gmail = { emailAddress?: string; messagesTotal?: number; error?: string | {
 const MODEL_KEY = 'fetch:model';
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap';
+
+/** A sidebar section label on a heavy rule, with space above to set it apart from the chat rows. */
+function SectionHeading({ label, count, open, onToggle }: { label: string; count: number; open?: boolean; onToggle?: () => void }) {
+  const className = 'flex w-full items-center gap-2 border-b-2 border-[#121212] px-5 pt-6 pb-1.5 text-left text-[10px] font-medium tracking-[0.14em] text-[#121212]/60 uppercase';
+  const content = <>
+    {onToggle && <svg aria-hidden="true" viewBox="0 0 8 8" className={`size-2 shrink-0 fill-current transition-transform ${open ? 'rotate-90' : ''}`}><path d="M2 0.5 7 4 2 7.5Z" /></svg>}
+    <span>{label}</span>
+    <span className="ml-auto">{String(count).padStart(2, '0')}</span>
+  </>;
+  return onToggle
+    ? <button onClick={onToggle} aria-expanded={open} className={`${className} hover:text-[#121212]`} style={mono}>{content}</button>
+    : <h2 className={className} style={mono}>{content}</h2>;
+}
 
 export default function Fetch() {
   const user = document.querySelector<HTMLMetaElement>('meta[name="fetch-user"]')?.content;
@@ -60,6 +75,7 @@ export default function Fetch() {
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
   // The MCP OAuth callback returns to ?view=connections; older links use ?view=facts.
   const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts', 'connections'].includes(new URLSearchParams(location.search).get('view') ?? ''));
   const [settingsSection, setSettingsSection] = useState<'connections' | undefined>(() => new URLSearchParams(location.search).get('view') === 'connections' ? 'connections' : undefined);
@@ -140,11 +156,12 @@ export default function Fetch() {
     void loadJobs();
     void loadChats().then((list) => {
       if (activeIdRef.current || !list.length) return;
+      const first = list.find((chat) => chat.progress !== 'done') ?? list[0];
       // Pick a chat to show behind the jobs view without leaving it.
       if (new URLSearchParams(location.search).get('view') === 'jobs') {
-        activeIdRef.current = list[0].id;
-        setActiveId(list[0].id);
-      } else openChat(list[0].id);
+        activeIdRef.current = first.id;
+        setActiveId(first.id);
+      } else openChat(first.id);
     });
     const interval = setInterval(() => void loadChats(), 4000);
     return () => clearInterval(interval);
@@ -247,12 +264,13 @@ export default function Fetch() {
           { id: `local-agent-${now}`, role: 'assistant', content: '', createdAt: now },
         ],
       });
-      setChats((current) => current.map((item) => item.id === id ? { ...item, status: 'running', statusDetail: 'Starting agent…' } : item));
+      setChats((current) => current.map((item) => item.id === id ? { ...item, status: 'running', statusDetail: 'Starting agent…', progress: 'in_progress' } : item));
       await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content, model, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
+      if (chat.turns.length === 0) void titleChat(id);
       if (activeIdRef.current === id) setStreamRevision((revision) => revision + 1);
       void loadChats();
     } catch (reason) {
@@ -260,6 +278,36 @@ export default function Fetch() {
       if (activeIdRef.current) setStreamRevision((revision) => revision + 1);
     } finally {
       setSending(false);
+    }
+  };
+
+  // Runs alongside the agent so a slow title never delays the reply; the placeholder stays on failure.
+  const titleChat = async (id: string) => {
+    try {
+      const { title } = await api<{ title: string }>(`/fetch/api/chats/${encodeURIComponent(id)}/title`, { method: 'POST' });
+      setChats((current) => current.map((item) => item.id === id ? { ...item, title } : item));
+      setActiveChat((chat) => chat?.id === id ? { ...chat, title } : chat);
+    } catch {
+      // The truncated first message remains the title.
+    }
+  };
+
+  const setProgress = async (id: string, progress: ChatSummary['progress']) => {
+    const previous = chats.find((chat) => chat.id === id)?.progress;
+    const apply = (value: ChatSummary['progress']) => {
+      setChats((current) => current.map((item) => item.id === id ? { ...item, progress: value } : item));
+      setActiveChat((chat) => chat?.id === id ? { ...chat, progress: value } : chat);
+    };
+    apply(progress);
+    try {
+      await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ progress }),
+      });
+    } catch (reason) {
+      if (previous) apply(previous);
+      setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -295,6 +343,25 @@ export default function Fetch() {
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
     total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
   ), 0);
+  const openChats = chats.filter((chat) => chat.progress !== 'done');
+  const doneChats = chats.filter((chat) => chat.progress === 'done');
+  const chatRow = (chat: ChatSummary) => {
+    const done = chat.progress === 'done';
+    const active = activeId === chat.id && !showJobs;
+    return (
+      <div key={chat.id} className={`group flex items-center border-b border-[#121212] ${active ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`}>
+        <button onClick={() => openChat(chat.id)} title={chat.title} className={`flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-5 text-left text-[1.05rem] leading-tight ${done ? 'pr-5' : 'pr-2 pointer-fine:pr-5 pointer-fine:group-hover:pr-2'} ${done && !active ? 'text-[#121212]/55' : ''}`} style={serif}>
+          <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+          {chat.status === 'running' && <Spinner className={done ? '' : 'pointer-fine:group-hover:hidden'} />}
+        </button>
+        {!done && (
+          <button onClick={() => void setProgress(chat.id, 'done')} title="Mark done" aria-label={`Mark “${chat.title}” done`} className="mr-3 flex size-6 shrink-0 items-center justify-center border border-transparent text-sm hover:border-[#121212] hover:bg-[#fff7f4] pointer-fine:hidden pointer-fine:group-hover:flex pointer-fine:focus-visible:flex">
+            <span aria-hidden="true">✓</span>
+          </button>
+        )}
+      </div>
+    );
+  };
   const gmailError = typeof gmail?.error === 'object' ? gmail.error.message : gmail?.error;
   const suggestions = ['Summarize my unread email', 'Find receipts from this month', 'Draft a reply to my latest message'];
 
@@ -314,12 +381,13 @@ export default function Fetch() {
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
-              : chats.map((chat) => (
-                <button key={chat.id} onClick={() => openChat(chat.id)} title={chat.title} className={`flex w-full items-center gap-2 border-b border-[#121212] px-5 py-2.5 text-left text-[1.05rem] leading-tight ${activeId === chat.id && !showJobs ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={serif}>
-                  <span className="min-w-0 flex-1 truncate">{chat.title}</span>
-                  {chat.status === 'running' && <Spinner />}
-                </button>
-              ))}
+              : <>
+                <SectionHeading label="In progress" count={openChats.length} />
+                {openChats.length === 0 && <p className="border-b border-[#121212] px-5 py-3 text-base" style={serif}>Nothing in progress.</p>}
+                {openChats.map(chatRow)}
+                <SectionHeading label="Done" count={doneChats.length} open={doneOpen} onToggle={() => setDoneOpen((open) => !open)} />
+                {doneOpen && doneChats.map(chatRow)}
+              </>}
         </nav>
         <button onClick={() => openJobs(null)} className={`border-t border-[#121212] px-5 py-2.5 text-left text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           Scheduled jobs
