@@ -1,4 +1,5 @@
 import { isValidTimeZone } from './cron.js';
+import { ActionError, actionScreenshot, approveAction, dismissAction } from './fetch-actions.js';
 import {
   DraftError, discardDraft, draftFields, finishSend, getDraft, updateDraft,
 } from './fetch-drafts.js';
@@ -283,6 +284,30 @@ async function handleDraft(request, env, chatId, draftId, action, auth) {
   }
 }
 
+async function handleAction(request, env, chatId, actionId, action, email) {
+  try {
+    if (action === 'screenshot') {
+      if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+      const image = await actionScreenshot(env, chatId, actionId);
+      if (!image) return json({ error: 'Screenshot not found' }, 404);
+      // A proposal's screenshot never changes.
+      return new Response(image.bytes, {
+        headers: { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=31536000, immutable' },
+      });
+    }
+    if (action === 'approve') {
+      if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+      const result = await approveAction(env, chatId, actionId, email);
+      return json(result.error ? { error: result.error, action: result.action } : { action: result.action }, result.error ? 502 : 200);
+    }
+    if (request.method === 'DELETE') return json({ action: await dismissAction(env, chatId, actionId) });
+    return json({ error: 'Method not allowed' }, 405);
+  } catch (error) {
+    if (!(error instanceof ActionError)) throw error;
+    return json({ error: error.message }, error.status);
+  }
+}
+
 export async function handleFetchApi(request, env, path, auth) {
   const session = await auth.readSession(request, env);
   if (!session) return json({ error: 'Not signed in' }, 401);
@@ -348,6 +373,12 @@ export async function handleFetchApi(request, env, path, auth) {
   if (draft) {
     if (!await findChat(env, draft[1], email)) return json({ error: 'Chat not found' }, 404);
     return handleDraft(request, env, draft[1], draft[2], draft[3], { ...auth, session });
+  }
+
+  const action = /^\/fetch\/api\/chats\/([^/]+)\/actions\/([^/]+?)(?:\/(approve|screenshot))?$/.exec(path);
+  if (action) {
+    if (!await findChat(env, action[1], email)) return json({ error: 'Chat not found' }, 404);
+    return handleAction(request, env, action[1], action[2], action[3], email);
   }
 
   if (path === '/fetch/api/jobs' || path.startsWith('/fetch/api/jobs/')) {

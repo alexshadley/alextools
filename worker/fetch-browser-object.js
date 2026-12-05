@@ -53,7 +53,7 @@ export class FetchBrowser extends DurableObject {
     }
   }
 
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, timeoutMs = COMMAND_TIMEOUT_MS) {
     const ws = this.socket();
     if (!ws) return Promise.reject(new BrowserToolError('The browser is not connected. Ask the user to open Chrome with the Fetch Browser extension.'));
     const id = this.nextId++;
@@ -61,7 +61,7 @@ export class FetchBrowser extends DurableObject {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new BrowserToolError(`The browser did not answer ${method} in time.`));
-      }, COMMAND_TIMEOUT_MS);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer, method });
       ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
@@ -69,15 +69,30 @@ export class FetchBrowser extends DurableObject {
 
   async runTool(name, args) {
     if (!isBrowserTool(name)) return { error: `Unknown browser tool ${name}.` };
+    return this.withTools(name, async (tools) => {
+      const output = await tools[name](args);
+      return { output: this.notes.length ? `${this.notes.join('\n')}\n${output}` : output };
+    });
+  }
+
+  /** Captures a proposed click without performing it. Returns { proposal } or { error }. */
+  async proposeClick(args) {
+    return this.withTools('proposeClick', async (tools) => ({ proposal: await tools.proposeClick(args) }));
+  }
+
+  /** Performs a click the user approved. Returns { result } or { error }. */
+  async performClick(action) {
+    return this.withTools('performClick', async (tools) => ({ result: await tools.performClick(action) }));
+  }
+
+  async withTools(name, run) {
     this.notes = [];
     const state = {
       get: (key) => this.ctx.storage.get(key),
       put: (key, value) => this.ctx.storage.put(key, value),
     };
     try {
-      const tools = browserTools((method, params, sessionId) => this.send(method, params, sessionId), state);
-      const output = await tools[name](args);
-      return { output: this.notes.length ? `${this.notes.join('\n')}\n${output}` : output };
+      return await run(browserTools((...command) => this.send(...command), state));
     } catch (error) {
       if (error instanceof BrowserToolError) return { error: error.message };
       // CDP errors from Chrome carry a message that helps the agent, such as "No node with given id found".

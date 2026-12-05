@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { BrowserAction } from './actions';
 import { PairBrowser, takePairingRequest } from './browser';
 import { type Draft, DraftsPane } from './drafts';
 import Jobs, { type Job, when } from './jobs';
@@ -36,7 +37,7 @@ type ChatSummary = {
   updatedAt: string;
 };
 
-type Chat = ChatSummary & { turns: Turn[]; drafts: Draft[] };
+type Chat = ChatSummary & { turns: Turn[]; drafts: Draft[]; actions?: BrowserAction[] };
 type Gmail = { emailAddress?: string; messagesTotal?: number; error?: string | { message: string } };
 
 const MODEL_KEY = 'fetch:model';
@@ -235,6 +236,14 @@ export default function Fetch() {
     setActiveChat((chat) => chat && { ...chat, drafts: chat.drafts.filter((item) => item.id !== id) });
   }, []);
 
+  const updateAction = useCallback((action: BrowserAction) => {
+    setActiveChat((chat) => chat && { ...chat, actions: (chat.actions ?? []).map((item) => item.id === action.id ? action : item) });
+  }, []);
+
+  const removeAction = useCallback((id: string) => {
+    setActiveChat((chat) => chat && { ...chat, actions: (chat.actions ?? []).filter((item) => item.id !== id) });
+  }, []);
+
   const newChat = async () => {
     try {
       setError('');
@@ -342,7 +351,9 @@ export default function Fetch() {
     localStorage.setItem(MODEL_KEY, id);
   };
   const drafts = visibleChat?.drafts ?? [];
-  const unsentDrafts = drafts.filter((draft) => draft.status !== 'sent').length;
+  const actions = visibleChat?.actions ?? [];
+  const hasDrafts = drafts.length + actions.length > 0;
+  const waitingDrafts = drafts.filter((draft) => draft.status !== 'sent').length + actions.filter((action) => action.status !== 'done').length;
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
     total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
   ), 0);
@@ -504,7 +515,7 @@ export default function Fetch() {
               ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From automation <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open automation'}</span> →</button>
               : <span className="font-light">{chatModelName ? `${chatModelName} · ` : ''}Gmail</span>}
             {running && <span className="ml-auto flex items-center gap-2 bg-[#f4d06f] px-3 py-1"><Spinner /><span className="hidden sm:inline">{visibleChat.statusDetail || 'Working…'}</span></span>}
-            {drafts.length > 0 && <button onClick={() => setDraftsOpen(true)} className={`${running ? '' : 'ml-auto '}${button('dark')} xl:hidden`}>{unsentDrafts ? `${unsentDrafts} ${unsentDrafts === 1 ? 'draft' : 'drafts'}` : 'Drafts'} →</button>}
+            {hasDrafts && <button onClick={() => setDraftsOpen(true)} className={`${running ? '' : 'ml-auto '}${button('dark')} xl:hidden`}>{waitingDrafts ? `${waitingDrafts} ${waitingDrafts === 1 ? 'draft' : 'drafts'}` : 'Drafts'} →</button>}
           </div>
         </header>
 
@@ -555,10 +566,13 @@ export default function Fetch() {
         </>}
       </main>
 
-      {visibleChat && !showJobs && drafts.length > 0 && (
+      {visibleChat && !showJobs && hasDrafts && (
         <DraftsPane
           chatId={visibleChat.id}
           drafts={drafts}
+          actions={actions}
+          onActionChange={updateAction}
+          onActionRemove={removeAction}
           open={draftsOpen}
           onClose={() => setDraftsOpen(false)}
           onChange={updateDraft}

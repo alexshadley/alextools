@@ -288,6 +288,17 @@ function cardFor(step: ToolStep, done: boolean): CardView {
   const parsed = parseJson(raw) !== undefined;
 
   if (step.name in BROWSER_TITLES) return browserCard(step, done, args);
+  if (step.name === 'browser_propose_action') {
+    const action = asObject(result.action);
+    return {
+      icon: <BrowserIcon />,
+      title: done ? 'Proposed an action' : 'Proposing an action',
+      primary: <span className="font-semibold" style={serif}>{str(action.description) || str(args.description)}</span>,
+      meta: step.status === 'done' && action.id
+        ? [str(action.target), 'Waiting for your approval in Drafts'].filter(Boolean).join(' · ')
+        : undefined,
+    };
+  }
   switch (step.name) {
     case 'gmail_search': {
       const messages = (parsed ? (Array.isArray(result.messages) ? result.messages : []) : salvageObjects(raw, 'messages')) as EmailSummary[];

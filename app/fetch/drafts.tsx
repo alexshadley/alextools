@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ActionCard, type BrowserAction, DoneAction } from './actions';
 import { api, button, chatTime, errorMessage, mono, serif, Spinner } from './ui';
 
 export type Draft = {
@@ -210,33 +211,47 @@ function SentDraft({ draft }: { draft: Draft }) {
   );
 }
 
-export function DraftsPane({ chatId, drafts, open, onClose, onChange, onRemove }: {
+export function DraftsPane({ chatId, drafts, actions, open, onClose, onChange, onRemove, onActionChange, onActionRemove }: {
   chatId: string;
   drafts: Draft[];
+  actions: BrowserAction[];
   open: boolean;
   onClose: () => void;
   onChange: (draft: Draft) => void;
   onRemove: (id: string) => void;
+  onActionChange: (action: BrowserAction) => void;
+  onActionRemove: (id: string) => void;
 }) {
-  const unsent = drafts.filter((draft) => draft.status !== 'sent').reverse();
-  const sent = drafts.filter((draft) => draft.status === 'sent').reverse();
+  // Newest first, with email drafts and browser actions mixed in the order Fetch made them.
+  type Item = { kind: 'draft'; draft: Draft; at: string } | { kind: 'action'; action: BrowserAction; at: string };
+  const newestFirst = (items: Item[]) => items.sort((left, right) => right.at.localeCompare(left.at));
+  const waiting = newestFirst([
+    ...drafts.filter((draft) => draft.status !== 'sent').map((draft): Item => ({ kind: 'draft', draft, at: draft.createdAt })),
+    ...actions.filter((action) => action.status !== 'done').map((action): Item => ({ kind: 'action', action, at: action.createdAt })),
+  ]);
+  const finished = newestFirst([
+    ...drafts.filter((draft) => draft.status === 'sent').map((draft): Item => ({ kind: 'draft', draft, at: draft.sentAt ?? draft.updatedAt })),
+    ...actions.filter((action) => action.status === 'done').map((action): Item => ({ kind: 'action', action, at: action.completedAt ?? action.updatedAt })),
+  ]);
   return <>
     {open && <button aria-label="Close drafts" onClick={onClose} className="absolute inset-0 z-20 bg-[#121212]/30 xl:hidden" />}
-    <aside className={`absolute inset-y-0 right-0 z-30 flex w-full max-w-[460px] shrink-0 flex-col border-l border-[#121212] bg-[#fff7f4] transition-transform xl:relative xl:w-[440px] xl:translate-x-0 ${open ? 'translate-x-0' : 'translate-x-full'}`} aria-label="Email drafts">
+    <aside className={`absolute inset-y-0 right-0 z-30 flex w-full max-w-[460px] shrink-0 flex-col border-l border-[#121212] bg-[#fff7f4] transition-transform xl:relative xl:w-[440px] xl:translate-x-0 ${open ? 'translate-x-0' : 'translate-x-full'}`} aria-label="Drafts">
       <div className="flex items-center justify-between border-b border-[#121212] px-5 py-4">
         <h2 className="text-3xl font-semibold tracking-tight" style={serif}>Drafts</h2>
         <div className="flex text-xs tracking-wide" style={mono}>
-          <span className="bg-[#f4d06f] px-3 py-1.5">{unsent.length} unsent</span>
+          <span className="bg-[#f4d06f] px-3 py-1.5">{waiting.length} waiting</span>
           <button onClick={onClose} className={`ml-2 ${button('dark', 'md')} xl:hidden`}>Close →</button>
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {unsent.map((draft) => (
-          <DraftEditor key={draft.id} chatId={chatId} draft={draft} onChange={onChange} onRemove={onRemove} />
-        ))}
-        {sent.length > 0 && <>
-          <div className="border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>Sent</div>
-          {sent.map((draft) => <SentDraft key={draft.id} draft={draft} />)}
+        {waiting.map((item) => item.kind === 'draft'
+          ? <DraftEditor key={item.draft.id} chatId={chatId} draft={item.draft} onChange={onChange} onRemove={onRemove} />
+          : <ActionCard key={item.action.id} chatId={chatId} action={item.action} onChange={onActionChange} onRemove={onActionRemove} />)}
+        {finished.length > 0 && <>
+          <div className="border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>Done</div>
+          {finished.map((item) => item.kind === 'draft'
+            ? <SentDraft key={item.draft.id} draft={item.draft} />
+            : <DoneAction key={item.action.id} chatId={chatId} action={item.action} />)}
         </>}
       </div>
     </aside>

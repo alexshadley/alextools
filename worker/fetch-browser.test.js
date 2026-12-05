@@ -57,6 +57,9 @@ function fakeBrowser({ tabs = [{ tabId: 7, sessionId: 's7', targetId: 't7', url:
         tabs.push({ tabId: 9, sessionId: 's9', targetId: 'new-target', url: 'about:blank', title: '', active: false });
         return { targetId: 'new-target' };
       case 'Page.navigate': return { frameId: 'f', loaderId: 'L2' };
+      case 'Page.getLayoutMetrics': return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 200, clientHeight: 100 } };
+      case 'Page.captureScreenshot': return { data: 'SU1H' };
+      case 'Accessibility.getPartialAXTree': return { nodes: [PAGE.find((node) => node.backendDOMNodeId === params.backendNodeId)] };
       default: return {};
     }
   };
@@ -248,4 +251,34 @@ test('unpairing deletes the token and closes the connection', async (t) => {
 test('a plain request to the connect URL is not upgraded', async () => {
   const response = await handleBrowserConnect(new Request('https://alextools.io/fetch/browser/connect'), {});
   assert.equal(response.status, 426);
+});
+
+test('proposing a click captures the page and the element without clicking it', async () => {
+  const browser = fakeBrowser();
+  await browser.tools.browser_snapshot({});
+  const proposal = await browser.tools.proposeClick({ ref: 'e52' });
+  assert.deepEqual({ ...proposal, highlight: undefined }, {
+    tabId: 7, url: 'https://mail.example.com/', title: 'Inbox', loaderId: 'L1', backendNodeId: 52,
+    target: 'button "Search"', screenshot: 'data:image/jpeg;base64,SU1H', highlight: undefined,
+  });
+  assert.deepEqual(proposal.highlight, { x: 0.05, y: 0.2, width: 0.1, height: 0.2 });
+  const capture = browser.sent.find((command) => command.method === 'Page.captureScreenshot');
+  assert.deepEqual(capture.params.clip, { x: 0, y: 0, width: 200, height: 100, scale: 1 });
+  assert.equal(browser.sent.some((command) => command.method.startsWith('Input.')), false);
+  await assert.rejects(browser.tools.proposeClick({ ref: 'e8' }), /not in the latest snapshot/);
+});
+
+test('an approved click is made only while the page is the one Fetch proposed it on', async () => {
+  const browser = fakeBrowser();
+  await browser.tools.browser_snapshot({});
+  const proposal = await browser.tools.proposeClick({ ref: 'e52' });
+  await browser.tools.performClick(proposal);
+  const clicks = browser.sent.filter((command) => command.method === 'Input.dispatchMouseEvent');
+  assert.deepEqual(clicks.map((command) => command.params.type), ['mouseMoved', 'mousePressed', 'mouseReleased']);
+
+  browser.sent.length = 0;
+  browser.page.loader = 'L2';
+  await assert.rejects(browser.tools.performClick(proposal), /page changed since Fetch proposed this/);
+  await assert.rejects(browser.tools.performClick({ ...proposal, tabId: 99 }), /tab was closed/);
+  assert.equal(browser.sent.some((command) => command.method === 'Input.dispatchMouseEvent'), false);
 });
