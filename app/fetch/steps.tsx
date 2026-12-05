@@ -414,6 +414,46 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         </>,
       };
     }
+    case 'schedule_job_list': {
+      const jobs = Array.isArray(result.jobs) ? result.jobs.map(asObject) : [];
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Checked scheduled jobs' : 'Checking scheduled jobs',
+        meta: step.status === 'done' ? `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}` : undefined,
+        details: jobs.length ? <div className="space-y-1 px-4 py-2.5">
+          {jobs.map((job) => <div key={str(job.id)} className="flex gap-3 text-[11px] tracking-wide" style={mono}>
+            <span className="min-w-0 flex-1 truncate font-medium">{str(job.title)}</span>
+            <span className="shrink-0 font-light">{[str(job.cron), str(job.timezone)].filter(Boolean).join(' · ')}</span>
+          </div>)}
+        </div> : undefined,
+      };
+    }
+    case 'schedule_job_update': {
+      const job = asObject(result.job);
+      const nextRuns = Array.isArray(job.nextRuns) ? job.nextRuns.map(str) : [];
+      const changed = ['title', 'instructions', 'cron', 'timezone'].filter((key) => key in args);
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Edited scheduled job' : 'Editing scheduled job',
+        primary: <span className="font-semibold" style={serif}>{str(job.title) || str(args.title) || 'Scheduled job'}</span>,
+        meta: [str(job.cron), str(job.timezone), changed.length ? `Changed ${changed.join(', ')}` : ''].filter(Boolean).join(' · ') || undefined,
+        details: job.instructions ? <>
+          {nextRuns.length > 0 && <div className="space-y-1 border-b border-[#121212]/15 px-4 py-2.5">
+            {nextRuns.map((run, index) => <Field key={run} label={index ? '' : 'Next'}>{run}</Field>)}
+          </div>}
+          <EmailBody>{str(job.instructions)}</EmailBody>
+        </> : undefined,
+      };
+    }
+    case 'schedule_job_delete': {
+      const job = asObject(result.job);
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Deleted scheduled job' : 'Deleting scheduled job',
+        primary: job.title ? <span className="font-semibold" style={serif}>{str(job.title)}</span> : undefined,
+        meta: job.title ? 'Restore it from Scheduled jobs' : undefined,
+      };
+    }
     default: {
       // Tools from connected MCP servers are named <server>__<tool>.
       const [server, tool] = step.name.includes('__') ? [step.name.slice(0, step.name.indexOf('__')), step.name.slice(step.name.indexOf('__') + 2)] : ['', step.name];
