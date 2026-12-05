@@ -391,3 +391,57 @@ test('a new chat can be created on a chosen model', async (t) => {
   assert.equal(response.status, 201);
   assert.equal((await response.json()).chat.model, 'Qwen/Qwen3.8-27B');
 });
+
+test('a chat gets a generated title that fits the sidebar in a separate request', async (t) => {
+  const app = setup(t);
+  app.env.DEEPINFRA_API_KEY = 'deepinfra-key';
+  const chat = await app.create();
+  const message = 'Can you look through my inbox and find every receipt from the hardware store last month?';
+  assert.equal((await app.start(chat, message)).title, 'Can you look through my inbox and find every receipt fr…');
+
+  const requests = [];
+  let reply = '"Hardware store receipts from last month and also some other things."';
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return Response.json({ choices: [{ message: { content: reply } }] });
+  });
+  const title = () => app.call(`/fetch/api/chats/${chat.id}/title`, { method: 'POST' });
+  const response = await title();
+  assert.equal(response.status, 200);
+  const generated = (await response.json()).title;
+  assert.equal(generated, 'Hardware store receipts from');
+  assert.ok(generated.length <= 32);
+  assert.equal(requests[0].body.model, 'deepseek-ai/DeepSeek-V4.1-Flash');
+  assert.equal(requests[0].body.messages[1].content, message);
+  assert.equal((await app.get(chat)).title, generated);
+  // The agent's Workflow was started by the message request, not held up by the title.
+  assert.equal(app.calls.length, 1);
+
+  // A chat that already has a generated title keeps it.
+  reply = 'Something else';
+  assert.equal((await (await title()).json()).title, generated);
+  assert.equal(requests.length, 1);
+  assert.equal((await app.call('/fetch/api/chats/missing/title', { method: 'POST' })).status, 404);
+});
+
+test('chats are in progress until marked done and reopen on a new message', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  assert.equal(chat.progress, 'in_progress');
+  const patch = (body) => app.call(`/fetch/api/chats/${chat.id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await patch({ progress: 'archived' })).status, 400);
+  const before = await app.get(chat);
+  const done = await patch({ progress: 'done' });
+  assert.equal(done.status, 200);
+  assert.equal((await done.json()).chat.progress, 'done');
+  const list = await (await app.call('/fetch/api/chats')).json();
+  assert.equal(list.chats[0].progress, 'done');
+  assert.equal(list.chats[0].updatedAt, before.updatedAt);
+
+  assert.equal((await app.start(chat)).progress, 'in_progress');
+  assert.equal((await app.call('/fetch/api/chats/missing', {
+    method: 'PATCH', body: JSON.stringify({ progress: 'done' }),
+  })).status, 404);
+});
