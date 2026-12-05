@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, chatTime, errorMessage, mono, serif, Spinner } from './ui';
+import { api, button, chatTime, errorMessage, mono, serif, Spinner } from './ui';
 
 export type Draft = {
   id: string;
@@ -183,9 +183,9 @@ function DraftEditor({ chatId, draft, onChange, onRemove }: {
         style={serif}
       />
       {error && <p className="border-t border-[#e20a39] bg-[#f8e6ea] px-4 py-2 text-xs text-[#e20a39]" style={mono}>{error}</p>}
-      <div className="flex border-t border-[#121212] text-xs tracking-wide" style={mono}>
-        <button onClick={() => void discard()} disabled={locked} className="border-r border-[#121212] px-4 py-2 hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]">Discard</button>
-        <button onClick={() => void send()} disabled={locked || !fields.to.trim()} className="ml-auto flex items-center gap-2 border-l border-[#121212] bg-[#f4d06f] px-5 py-2 font-medium hover:bg-[#121212] hover:text-[#f4d06f] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[#f4d06f] disabled:hover:text-[#121212]">
+      <div className="flex items-center border-t border-[#121212] px-4 py-2.5 text-xs tracking-wide" style={mono}>
+        <button onClick={() => void discard()} disabled={locked} className={button('plain', 'md')}>Discard</button>
+        <button onClick={() => void send()} disabled={locked || !fields.to.trim()} className={`ml-auto ${button('primary', 'md')}`}>
           {sending && <Spinner />} Send →
         </button>
       </div>
@@ -227,7 +227,7 @@ export function DraftsPane({ chatId, drafts, open, onClose, onChange, onRemove }
         <h2 className="text-3xl font-semibold tracking-tight" style={serif}>Drafts</h2>
         <div className="flex text-xs tracking-wide" style={mono}>
           <span className="bg-[#f4d06f] px-3 py-1.5">{unsent.length} unsent</span>
-          <button onClick={onClose} className="bg-[#121212] px-3 py-1.5 text-[#f4d06f] xl:hidden">Close →</button>
+          <button onClick={onClose} className={`ml-2 ${button('dark', 'md')} xl:hidden`}>Close →</button>
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">

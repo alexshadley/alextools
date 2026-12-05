@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Tailwind v4 resets buttons to the default cursor. */
+@layer base {
+  button:not(:disabled), summary {
+    cursor: pointer;
+  }
+}
+
 :root {
   --background: #ffffff;
   --foreground: #171717;
