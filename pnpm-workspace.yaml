@@ -1,3 +1,6 @@
+packages:
+  - extensions/*
+
 onlyBuiltDependencies:
   - esbuild
   - workerd
