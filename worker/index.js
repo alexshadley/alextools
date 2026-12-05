@@ -1,8 +1,10 @@
 import { handleFetchApi } from './fetch-api.js';
+import { handleBrowserConnect } from './fetch-browser.js';
 import { b64url, openSession, sealSession } from './fetch-crypto.js';
 import { refreshCredentialOnSignIn, runDueJobs } from './fetch-jobs.js';
 
 export { FetchAgentWorkflow } from './fetch-workflow.js';
+export { FetchBrowser } from './fetch-browser-object.js';
 
 const games = new Map([
   ['/space-roguelike', { title: 'Rogue Space', port: 8080 }],
@@ -191,6 +193,8 @@ export default {
       upstream.search = url.search;
       return proxy(request, upstream);
     }
+    // The Fetch Browser extension authenticates with its pairing token, not the session cookie.
+    if (path === '/fetch/browser/connect') return handleBrowserConnect(request, env);
     if (path.startsWith('/fetch/')) {
       const response = await handleAuth(request, env, path);
       if (response) return response;

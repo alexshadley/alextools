@@ -165,6 +165,54 @@ function ToolIcon() {
   );
 }
 
+function BrowserIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Browser">
+      <rect x="1.75" y="2.75" width="12.5" height="10.5" />
+      <path d="M1.75 5.75h12.5" />
+    </svg>
+  );
+}
+
+// [working, done] titles for each browser tool.
+const BROWSER_TITLES: Record<string, [string, string]> = {
+  browser_tabs: ['Checking tabs', 'Checked tabs'],
+  browser_open: ['Opening page', 'Opened page'],
+  browser_navigate: ['Loading page', 'Loaded page'],
+  browser_back: ['Going back', 'Went back'],
+  browser_snapshot: ['Reading page', 'Read page'],
+  browser_find: ['Searching page', 'Searched page'],
+  browser_click: ['Clicking', 'Clicked'],
+  browser_type: ['Typing', 'Typed'],
+  browser_select: ['Choosing option', 'Chose option'],
+  browser_press: ['Pressing key', 'Pressed key'],
+  browser_scroll: ['Scrolling', 'Scrolled'],
+  browser_wait: ['Waiting', 'Waited'],
+  browser_close: ['Closing tab', 'Closed tab'],
+};
+
+function browserCard(step: ToolStep, done: boolean, args: Json): CardView {
+  const raw = step.result ?? '';
+  // Results that show a page start with "Tab <id>: <title>" and "URL: <url>", after an optional note.
+  const title = /^Tab \d+: (.*)$/m.exec(raw)?.[1];
+  const url = /^URL: (.*)$/m.exec(raw)?.[1] ?? str(args.url);
+  const action = [
+    str(args.ref) && `ref ${str(args.ref)}`,
+    str(args.text) && `“${str(args.text)}”`,
+    str(args.key), str(args.option), str(args.direction),
+  ].filter(Boolean).join(' · ');
+  const [working, finished] = BROWSER_TITLES[step.name] ?? [step.name, step.name];
+  return {
+    icon: <BrowserIcon />,
+    title: done ? finished : working,
+    primary: title ? <span className="font-semibold" style={serif}>{title}</span> : undefined,
+    meta: [action, url].filter(Boolean).join(' · ') || undefined,
+    details: step.status === 'done' && raw ? (
+      <pre className="max-h-80 overflow-auto px-4 py-3 text-[11px] font-light whitespace-pre-wrap break-words" style={mono}>{raw}</pre>
+    ) : undefined,
+  };
+}
+
 type CardView = {
   icon: ReactNode;
   title: string;
@@ -239,6 +287,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
   const result = asObject(parseJson(raw));
   const parsed = parseJson(raw) !== undefined;
 
+  if (step.name in BROWSER_TITLES) return browserCard(step, done, args);
   switch (step.name) {
     case 'gmail_search': {
       const messages = (parsed ? (Array.isArray(result.messages) ? result.messages : []) : salvageObjects(raw, 'messages')) as EmailSummary[];

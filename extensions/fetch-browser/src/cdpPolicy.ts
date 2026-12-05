@@ -25,6 +25,9 @@ const BROWSER_STATE_METHODS = new Set([
   'Browser.setPermission',
   'Target.attachToTarget',
   'Target.activateTarget',
+  // Fetch never needs every cookie of the browser, so a compromised server cannot read them.
+  'Storage.getCookies',
+  'Network.getAllCookies',
 ]);
 
 export function checkCdpMethod(method: string): void {

@@ -134,6 +134,10 @@ export class ClientSession {
         return await this._createTarget(params?.url, params?.background);
       case 'Target.closeTarget':
         return await this._closeTarget(params?.targetId);
+      case 'Fetch.listTabs':
+        if (sessionId)
+          break;
+        return { tabs: await this._listTabs() };
       case 'Page.bringToFront':
       case 'Target.activateTarget':
         if (this.options.background)
@@ -143,6 +147,19 @@ export class ClientSession {
     checkCdpMethod(method);
     const target = this._targetForSession(method, sessionId);
     return await target.tab.sendCommand(target.sessionId === sessionId ? undefined : sessionId, method, params);
+  }
+
+  // Fetch keeps no state between tool calls, so it asks for its tabs and their sessions each time.
+  private async _listTabs(): Promise<object[]> {
+    const tabs = [];
+    for (const tabId of this._attachableTabIds) {
+      const target = await this._attach(tabId).catch(() => undefined);
+      const tab = target && await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!target || !tab)
+        continue;
+      tabs.push({ tabId, sessionId: target.sessionId, targetId: target.targetInfo.targetId, url: tab.url ?? tab.pendingUrl ?? '', title: tab.title ?? '', active: tab.active });
+    }
+    return tabs;
   }
 
   private async _createTarget(url: string | undefined, background: boolean | undefined): Promise<{ targetId: string }> {

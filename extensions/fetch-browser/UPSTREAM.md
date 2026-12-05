@@ -24,3 +24,17 @@ git apply --directory=extensions/fetch-browser -3 upstream.patch
 ```
 
 Then update the commit above.
+
+## Local changes
+
+- `src/fetchServer.ts` keeps the extension connected to the Fetch server (`/fetch/browser/connect`),
+  authenticated by a pairing token sent as a WebSocket subprotocol. It reconnects with backoff, pings
+  every 20 seconds, and uses a `chrome.alarms` alarm to restart after Chrome stops the service worker.
+- The Fetch session owns a blue "Fetch" tab group and opens its tabs in the background. On reconnect it
+  takes back the free group with that title (`ConnectionBroker.connectServer`).
+- Pages on alextools.io or a local dev server can pair the extension (`externally_connectable`).
+- `Fetch.listTabs` (in `ClientSession`) lists the client's tabs with their CDP sessions, so the server
+  keeps no state between tool calls.
+- `cdpPolicy.ts` also refuses `Storage.getCookies` and `Network.getAllCookies`.
+- The manifest has a new name and no `key`, so the extension ID does not collide with Playwright's.
+  The manage page shows the Fetch connection instead of Playwright's token.
