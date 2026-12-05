@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Draft, DraftsPane } from './drafts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
+import ModelPicker, { type Model } from './model-picker';
 import Settings from './settings';
 import { type Step, StepView } from './steps';
 import { api, button, mono, serif, Spinner } from './ui';
@@ -22,6 +23,8 @@ type Turn = {
 type ChatSummary = {
   id: string;
   title: string;
+  /** The DeepInfra model id, chosen before the first message and fixed after. */
+  model: string;
   status: 'idle' | 'running';
   statusDetail: string | null;
   scheduledJobId: string | null;
@@ -33,6 +36,8 @@ type ChatSummary = {
 type Chat = ChatSummary & { turns: Turn[]; drafts: Draft[] };
 type Gmail = { emailAddress?: string; messagesTotal?: number; error?: string | { message: string } };
 
+const MODEL_KEY = 'fetch:model';
+
 const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap';
 
 export default function Fetch() {
@@ -43,6 +48,9 @@ export default function Fetch() {
   const [jobId, setJobId] = useState<string | null>(() => new URLSearchParams(location.search).get('job'));
   const [showJobs, setShowJobs] = useState(() => new URLSearchParams(location.search).get('view') === 'jobs');
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
+  // The model for chats that haven't started yet; remembered as the next chat's default.
+  const [newModel, setNewModel] = useState(() => localStorage.getItem(MODEL_KEY) ?? '');
   const [activeChat, setActiveChat] = useState<Chat | null>(null);
   const [streamRevision, setStreamRevision] = useState(0);
   const [message, setMessage] = useState('');
@@ -112,15 +120,23 @@ export default function Fetch() {
   }, []);
 
   const createChat = useCallback(async () => {
-    const data = await api<{ chat: Chat }>('/fetch/api/chats', { method: 'POST' });
+    const data = await api<{ chat: Chat }>('/fetch/api/chats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newModel ? { model: newModel } : {}),
+    });
     setChats((current) => [data.chat, ...current.filter((chat) => chat.id !== data.chat.id)]);
     openChat(data.chat.id);
     setActiveChat(data.chat);
     return data.chat;
-  }, [openChat]);
+  }, [openChat, newModel]);
 
   useEffect(() => {
     void api<Gmail>('/fetch/api/gmail').then(setGmail, (reason) => setGmail({ error: String(reason) }));
+    void api<{ models: Model[]; default: string }>('/fetch/api/models').then((data) => {
+      setModels(data.models);
+      setNewModel((current) => data.models.some((model) => model.id === current) ? current : data.default);
+    }, (reason) => setError(reason instanceof Error ? reason.message : String(reason)));
     void loadJobs();
     void loadChats().then((list) => {
       if (activeIdRef.current || !list.length) return;
@@ -218,9 +234,11 @@ export default function Fetch() {
       if (!chat) throw new Error('This chat is still loading. Please try again.');
       const id = chat.id;
       const now = new Date().toISOString();
+      const model = chat.turns.length === 0 && newModel ? newModel : chat.model;
       setMessage('');
       setActiveChat({
         ...chat,
+        model,
         title: chat.title === 'New chat' ? content.replace(/\s+/g, ' ').slice(0, 56) : chat.title,
         status: 'running',
         statusDetail: 'Starting agent…',
@@ -233,7 +251,7 @@ export default function Fetch() {
       await api<{ chat: Chat }>(`/fetch/api/chats/${encodeURIComponent(id)}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ content, model, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (activeIdRef.current === id) setStreamRevision((revision) => revision + 1);
       void loadChats();
@@ -264,6 +282,14 @@ export default function Fetch() {
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
   const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
   const running = visibleChat?.status === 'running';
+  // A chat's model can be picked until its first message; a chat still loading shows neither.
+  const pickingModel = !activeId || visibleChat?.turns.length === 0;
+  const chatModelId = pickingModel ? newModel : visibleChat?.model;
+  const chatModelName = models.find((model) => model.id === chatModelId)?.name ?? chatModelId;
+  const chooseModel = (id: string) => {
+    setNewModel(id);
+    localStorage.setItem(MODEL_KEY, id);
+  };
   const drafts = visibleChat?.drafts ?? [];
   const unsentDrafts = drafts.filter((draft) => draft.status !== 'sent').length;
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
@@ -331,7 +357,7 @@ export default function Fetch() {
           <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
             {visibleChat?.scheduledJobId
               ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From scheduled job <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open job'}</span> →</button>
-              : <span className="font-light">DeepSeek V4.1 Flash · Gmail</span>}
+              : <span className="font-light">{chatModelName ? `${chatModelName} · ` : ''}Gmail</span>}
             {running && <span className="ml-auto flex items-center gap-2 bg-[#f4d06f] px-3 py-1"><Spinner /><span className="hidden sm:inline">{visibleChat.statusDetail || 'Working…'}</span></span>}
             {drafts.length > 0 && <button onClick={() => setDraftsOpen(true)} className={`${running ? '' : 'ml-auto '}${button('dark')} xl:hidden`}>{unsentDrafts ? `${unsentDrafts} ${unsentDrafts === 1 ? 'draft' : 'drafts'}` : 'Drafts'} →</button>}
           </div>
@@ -405,7 +431,13 @@ export default function Fetch() {
                 aria-label="Message Fetch"
               />
               <div className="flex items-center border-t border-[#121212] py-2 pr-2.5 text-[11px] tracking-wide" style={mono}>
-                <span className="min-w-0 truncate px-4 font-light" title="Model cost of this chat">${cost.toFixed(2)}</span>
+                {pickingModel && models.length > 0 ? (
+                  <div className="ml-2.5 min-w-0">
+                    <ModelPicker models={models} value={newModel} onChange={chooseModel} disabled={sending} />
+                  </div>
+                ) : (
+                  <span className="min-w-0 truncate px-4 font-light" title="Model and cost of this chat">{chatModelName ? `${chatModelName} · ` : ''}${cost.toFixed(2)}</span>
+                )}
                 {running ? (
                   <button onClick={() => void stopAgent()} disabled={stopping || sending} className={`ml-auto text-xs ${button('stop', 'md')}`} aria-label="Stop agent">
                     {stopping ? <Spinner /> : <span aria-hidden="true" className="inline-block size-2 bg-current" />} Stop

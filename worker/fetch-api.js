@@ -7,6 +7,7 @@ import {
 } from './fetch-facts.js';
 import { handleJobsApi } from './fetch-jobs.js';
 import { handleMcpApi } from './fetch-mcp.js';
+import { DEFAULT_MODEL, isModel, publicModels } from './fetch-models.js';
 import { applyRunEvent, chatFromRow, findChat, startWorkflow } from './fetch-store.js';
 import { GmailToolError, sendEmail } from './gmail.js';
 
@@ -50,6 +51,14 @@ async function startAgent(request, env, chat, email, auth) {
     refreshToken: auth.session.refreshToken,
   });
 
+  // The model can be chosen until the chat's first message and is fixed after that.
+  let model = chat.model;
+  if (body.model !== undefined && body.model !== chat.model) {
+    if (!isModel(body.model)) return json({ error: 'Choose a supported model.' }, 400);
+    if (chat.turns.length) return json({ error: 'A chat’s model can’t change after it starts.' }, 409);
+    model = body.model;
+  }
+
   const now = new Date().toISOString();
   const runId = crypto.randomUUID();
   const turns = [...chat.turns,
@@ -59,10 +68,10 @@ async function startAgent(request, env, chat, email, auth) {
   const title = chat.title === 'New chat' ? titleFor(content) : chat.title;
   const result = await env.DB.prepare(`
     UPDATE chats
-    SET title = ?, turns = ?, status = 'running', status_detail = 'Starting agent…',
+    SET title = ?, model = ?, turns = ?, status = 'running', status_detail = 'Starting agent…',
         active_run_id = ?, active_oauth_token = ?, version = version + 1, updated_at = ?
     WHERE id = ? AND user_email = ? AND status = 'idle'
-  `).bind(title, JSON.stringify(turns), runId, encryptedOauth, now, chat.id, email).run();
+  `).bind(title, model, JSON.stringify(turns), runId, encryptedOauth, now, chat.id, email).run();
   if (!result.meta.changes) return json({ error: 'This chat is already working.' }, 409);
 
   const timeZone = isValidTimeZone(body.timeZone) ? body.timeZone : 'UTC';
@@ -269,21 +278,34 @@ export async function handleFetchApi(request, env, path, auth) {
     return handleMcpApi(request, env, path, email);
   }
 
+  if (path === '/fetch/api/models') {
+    if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+    return json({ models: publicModels(), default: DEFAULT_MODEL });
+  }
+
   if (path === '/fetch/api/chats') {
     if (request.method === 'GET') {
       const { results } = await env.DB.prepare(`
-        SELECT id, title, status, status_detail, scheduled_job_id, version, created_at, updated_at
+        SELECT id, title, model, status, status_detail, scheduled_job_id, version, created_at, updated_at
         FROM chats WHERE user_email = ? ORDER BY updated_at DESC
       `).bind(email).all();
       return json({ chats: results.map((row) => chatFromRow(row, false)) });
     }
     if (request.method === 'POST') {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        // A body is optional; without one the chat uses the default model.
+      }
+      const model = body?.model ?? DEFAULT_MODEL;
+      if (!isModel(model)) return json({ error: 'Choose a supported model.' }, 400);
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       await env.DB.prepare(`
-        INSERT INTO chats (id, user_email, title, turns, created_at, updated_at)
-        VALUES (?, ?, 'New chat', '[]', ?, ?)
-      `).bind(id, email, now, now).run();
+        INSERT INTO chats (id, user_email, title, model, turns, created_at, updated_at)
+        VALUES (?, ?, 'New chat', ?, '[]', ?, ?)
+      `).bind(id, email, model, now, now).run();
       return json({ chat: await findChat(env, id, email) }, 201);
     }
     return json({ error: 'Method not allowed' }, 405);
