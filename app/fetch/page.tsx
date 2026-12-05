@@ -52,7 +52,9 @@ export default function Fetch() {
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts'].includes(new URLSearchParams(location.search).get('view') ?? ''));
+  // The MCP OAuth callback returns to ?view=connections; older links use ?view=facts.
+  const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts', 'connections'].includes(new URLSearchParams(location.search).get('view') ?? ''));
+  const [settingsSection, setSettingsSection] = useState<'connections' | undefined>(() => new URLSearchParams(location.search).get('view') === 'connections' ? 'connections' : undefined);
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -104,7 +106,10 @@ export default function Fetch() {
     history.replaceState(null, '', url);
   }, []);
 
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsSection(undefined);
+  }, []);
 
   const createChat = useCallback(async () => {
     const data = await api<{ chat: Chat }>('/fetch/api/chats', { method: 'POST' });
@@ -428,7 +433,7 @@ export default function Fetch() {
         />
       )}
 
-      {settingsOpen && <Settings user={user} onClose={closeSettings} onOpenChat={(id) => { closeSettings(); openChat(id); }} />}
+      {settingsOpen && <Settings user={user} section={settingsSection} onClose={closeSettings} onOpenChat={(id) => { closeSettings(); openChat(id); }} />}
     </div>
   );
 }
