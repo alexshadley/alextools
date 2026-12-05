@@ -19,6 +19,7 @@ import { Channel } from './channel';
 import { ClientSession } from './clientSession';
 import { ProtocolV2Channel } from './protocolV2';
 
+import type { ClientChannel } from './channel';
 import type { ChromeListeners } from './chromeListeners';
 import type { TabGroupManager } from './tabGroupManager';
 import type { TabPicker } from './tabPicker';
@@ -77,19 +78,7 @@ export class ConnectionBroker {
       throw error;
     });
     // A version 3 client speaks CDP. For a version 2 client, a layer changes its chrome.* protocol into CDP.
-    const session = new ClientSession(options.protocolVersion === 2 ? new ProtocolV2Channel(channel) : channel, this._registry, options);
-    const sessionId = ++this._lastSessionId;
-    this._sessions.set(sessionId, session);
-    this._didChangeActivity();
-    session.onClose = () => {
-      this._sessions.delete(sessionId);
-      this._didChangeActivity();
-      const tabIds = session.closesTabs ? this._registry.tabIdsOf(session) : [];
-      void this._registry.releaseAll(session);
-      void this._groups.orphan(session);
-      for (const tabId of tabIds)
-        void chrome.tabs.remove(tabId).catch(() => {});
-    };
+    const session = this._track(new ClientSession(options.protocolVersion === 2 ? new ProtocolV2Channel(channel) : channel, this._registry, options));
 
     try {
       this._groups.register(session);
@@ -107,6 +96,45 @@ export class ConnectionBroker {
       session.close(error.message);
       throw error;
     }
+  }
+
+  // Fetch connects from the extension itself, with no connect page. It starts with the free tab group that has
+  // its title, which keeps its tabs across restarts of the service worker and reconnects to the server.
+  async connectServer(channel: ClientChannel, options: SessionOptions): Promise<ClientSession> {
+    const session = this._track(new ClientSession(channel, this._registry, options));
+    try {
+      this._groups.register(session);
+      const { groups } = await this._picker.candidates();
+      const group = groups.find(group => group.title === options.tabGroup?.title);
+      if (group) {
+        await this._groups.adopt(group.id, session);
+        for (const tab of group.tabs)
+          this._registry.claim(tab, session);
+      }
+      if (channel.closed)
+        throw new Error('Server disconnected');
+      session.didInitialize();
+      return session;
+    } catch (error: any) {
+      session.close(error.message);
+      throw error;
+    }
+  }
+
+  private _track(session: ClientSession): ClientSession {
+    const sessionId = ++this._lastSessionId;
+    this._sessions.set(sessionId, session);
+    this._didChangeActivity();
+    session.onClose = () => {
+      this._sessions.delete(sessionId);
+      this._didChangeActivity();
+      const tabIds = session.closesTabs ? this._registry.tabIdsOf(session) : [];
+      void this._registry.releaseAll(session);
+      void this._groups.orphan(session);
+      for (const tabId of tabIds)
+        void chrome.tabs.remove(tabId).catch(() => {});
+    };
+    return session;
   }
 
   disconnect(sessionId: number): void {
