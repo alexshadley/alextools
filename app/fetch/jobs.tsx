@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { button } from './ui';
 
 export type JobRun = { scheduledFor: string; chatId: string; chatTitle: string | null; status: 'idle' | 'running' | null };
 
@@ -122,15 +123,14 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
     onRestored((await api<{ job: Job }>(`/fetch/api/jobs/${job!.id}/restore`, send('POST'))).job);
   });
   const input = 'block w-full bg-transparent px-4 py-3 outline-none placeholder:text-[#121212]/40 disabled:cursor-not-allowed disabled:opacity-60';
-  const button = 'border-l border-[#121212] px-5 py-2.5 text-xs font-medium tracking-wide hover:bg-[#121212] hover:text-[#fff7f4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#121212]';
 
   return (
     <div className="mx-auto max-w-3xl px-6 py-8 md:px-10">
       <button onClick={onBack} className="mb-4 text-xs font-medium tracking-wide" style={mono}>← All jobs</button>
       {deleted && (
-        <div className="mb-4 flex items-center border border-[#121212] bg-[#f4d06f] text-xs" style={mono}>
+        <div className="mb-4 flex items-center border border-[#121212] bg-[#f4d06f] pr-2.5 text-xs" style={mono}>
           <span className="px-4 py-2.5">Deleted {when(job!.deletedAt)}. It will not run until restored.</span>
-          <button onClick={() => void restore()} disabled={busy !== null} className={`ml-auto ${button}`}>Restore →</button>
+          <button onClick={() => void restore()} disabled={busy !== null} className={`ml-auto ${button()}`}>Restore →</button>
         </div>
       )}
       <div className="border border-[#121212]">
@@ -157,11 +157,11 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
             : preview.upcoming ? <span><span className="font-medium">Next runs</span> <span className="font-light">· {preview.upcoming.length ? preview.upcoming.map(when).join(' · ') : 'never'} · starts within 10 min</span></span>
               : <span className="font-light">Checking schedule…</span>}
         </div>
-        <div className="flex text-xs" style={mono}>
-          {job && !deleted && <button onClick={() => void remove()} disabled={busy !== null} className="px-5 py-2.5 font-medium tracking-wide text-[#e20a39] hover:bg-[#f8e6ea] disabled:opacity-40">Delete</button>}
-          <span className="ml-auto flex">
-            {job && !deleted && <button onClick={() => void runNow()} disabled={busy !== null || dirty} title={dirty ? 'Save changes first' : undefined} className={button}>{busy === 'run' ? 'Starting…' : 'Run now'}</button>}
-            {!deleted && <button onClick={() => void save()} disabled={busy !== null || (job !== null && !dirty) || !draft.instructions.trim()} className={`${button} bg-[#f4d06f]`}>{busy === 'save' ? 'Saving…' : job ? 'Save changes →' : 'Create job →'}</button>}
+        <div className="flex items-center gap-2 px-4 py-2.5 text-xs" style={mono}>
+          {job && !deleted && <button onClick={() => void remove()} disabled={busy !== null} className={button('danger', 'md')}>Delete</button>}
+          <span className="ml-auto flex gap-2">
+            {job && !deleted && <button onClick={() => void runNow()} disabled={busy !== null || dirty} title={dirty ? 'Save changes first' : undefined} className={button('plain', 'md')}>{busy === 'run' ? 'Starting…' : 'Run now'}</button>}
+            {!deleted && <button onClick={() => void save()} disabled={busy !== null || (job !== null && !dirty) || !draft.instructions.trim()} className={button('primary', 'md')}>{busy === 'save' ? 'Saving…' : job ? 'Save changes →' : 'Create job →'}</button>}
           </span>
         </div>
       </div>
@@ -268,12 +268,12 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
             {showDeleted ? '▾' : '▸'} Deleted · {deleted.length}
           </button>
           {showDeleted && <div className="border border-[#121212]">{deleted.map((job) => (
-            <div key={job.id} className="flex items-center border-b border-[#121212] last:border-b-0">
+            <div key={job.id} className="flex items-center border-b border-[#121212] pr-3 last:border-b-0">
               <button onClick={() => onSelectJob(job.id)} className="min-w-0 flex-1 px-4 py-2.5 text-left">
                 <span className="block truncate text-base text-[#121212]/60 line-through" style={serif}>{job.title}</span>
                 <span className="block text-[11px] font-light tracking-wide" style={mono}>{job.cron} · deleted {when(job.deletedAt)}</span>
               </button>
-              <button onClick={() => void api<{ job: Job }>(`/fetch/api/jobs/${job.id}/restore`, send('POST')).then((data) => replace(data.job), (reason) => setError(message(reason)))} className="self-stretch border-l border-[#121212] px-5 text-xs font-medium tracking-wide hover:bg-[#121212] hover:text-[#fff7f4]" style={mono}>Restore</button>
+              <button onClick={() => void api<{ job: Job }>(`/fetch/api/jobs/${job.id}/restore`, send('POST')).then((data) => replace(data.job), (reason) => setError(message(reason)))} className={`${button()} text-xs`} style={mono}>Restore</button>
             </div>
           ))}</div>}
         </section>
