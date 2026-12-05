@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ICONS } from './mcp-icons';
 import { api, button, errorMessage, mono, serif, Spinner } from './ui';
 
 type Connection = {
@@ -9,6 +10,33 @@ type Connection = {
   createdAt: string;
   updatedAt: string;
 };
+
+// Popular remote MCP servers that support Streamable HTTP and dynamic client registration,
+// so Fetch can connect them without a pre-registered OAuth client. URLs are in the normalized
+// form the Worker stores, so connected ones can be hidden. Google tools come from sign-in.
+const PRESETS = [
+  { name: 'notion', label: 'Notion', url: 'https://mcp.notion.com/mcp' },
+  { name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp' },
+  { name: 'todoist', label: 'Todoist', url: 'https://ai.todoist.net/mcp' },
+  { name: 'airtable', label: 'Airtable', url: 'https://mcp.airtable.com/mcp' },
+  { name: 'atlassian', label: 'Jira & Confluence', url: 'https://mcp.atlassian.com/v1/mcp' },
+  { name: 'clickup', label: 'ClickUp', url: 'https://mcp.clickup.com/mcp' },
+  { name: 'supabase', label: 'Supabase', url: 'https://mcp.supabase.com/mcp' },
+  { name: 'sentry', label: 'Sentry', url: 'https://mcp.sentry.dev/mcp' },
+  { name: 'cloudflare', label: 'Cloudflare', url: 'https://mcp.cloudflare.com/mcp' },
+  { name: 'vercel', label: 'Vercel', url: 'https://mcp.vercel.com/' },
+  { name: 'stripe', label: 'Stripe', url: 'https://mcp.stripe.com/' },
+  { name: 'huggingface', label: 'Hugging Face', url: 'https://huggingface.co/mcp' },
+];
+
+function BrandIcon({ name }: { name: string }) {
+  const icon = ICONS[name];
+  return (
+    <svg viewBox="0 0 24 24" className="size-3.5" fill={icon.hex} aria-hidden="true">
+      <path d={icon.path} />
+    </svg>
+  );
+}
 
 /** Reads and clears the result the OAuth callback left in the URL. */
 function takeCallbackResult() {
@@ -28,6 +56,7 @@ export default function Connections() {
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState(initial.error);
   const [notice, setNotice] = useState(initial.notice);
@@ -55,6 +84,7 @@ export default function Connections() {
       }
       setName('');
       setUrl('');
+      setCustom(false);
       setNotice(`Connected ${input.name}.`);
       await load();
     } catch (reason) {
@@ -75,6 +105,9 @@ export default function Connections() {
     setBusy(null);
   };
 
+  const connectedUrls = new Set(connections?.map((connection) => connection.serverUrl));
+  const presets = PRESETS.filter((preset) => !connectedUrls.has(preset.url));
+
   const canAdd = name.trim() && url.trim() && busy === null;
   const input = 'block w-full bg-transparent px-5 py-3 outline-none placeholder:text-[#121212]/40';
 
@@ -87,7 +120,31 @@ export default function Connections() {
       {error && <div className="flex items-center justify-between gap-3 border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
       {notice && <div className="flex items-center justify-between gap-3 border border-[#121212] bg-[#f4d06f]/40 px-3 py-2 text-xs" style={mono}><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss">×</button></div>}
 
-      <form
+      <div className="flex flex-wrap gap-2 text-[11px]" style={mono}>
+        {presets.map((preset) => (
+          <button
+            key={preset.name}
+            type="button"
+            onClick={() => void connect(`preset:${preset.name}`, { name: preset.name, url: preset.url })}
+            disabled={busy !== null}
+            className={button()}
+          >
+            {busy === `preset:${preset.name}` ? <Spinner /> : <BrandIcon name={preset.name} />}
+            {preset.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => setCustom((open) => !open)}
+          aria-expanded={custom}
+          className={button(custom ? 'primary' : 'plain')}
+        >
+          <span aria-hidden="true" className="w-3.5 text-center">{custom ? '−' : '+'}</span>
+          Custom
+        </button>
+      </div>
+
+      {custom && <form
         className="border border-[#121212]"
         onSubmit={(event) => {
           event.preventDefault();
@@ -117,7 +174,7 @@ export default function Connections() {
             {busy === 'new' && <Spinner />} Connect →
           </button>
         </div>
-      </form>
+      </form>}
 
       {connections === null ? <div className="flex items-center gap-2 text-xs" style={mono}><Spinner /> Loading connections…</div>
         : connections.length === 0 ? <p className="text-lg" style={serif}>No servers connected yet.</p>
