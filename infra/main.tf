@@ -82,6 +82,9 @@ resource "cloudflare_workers_script" "app" {
   bindings = concat(
     [{ name = local.config.assets.binding, type = "assets" }],
     [{ name = "DB", type = "d1", id = cloudflare_d1_database.fetch.id }],
+    # Fetch's web tools: Web Search through AI Gateway, and Browser Run for reading pages.
+    [{ name = local.config.ai.binding, type = "ai" }],
+    [{ name = local.config.browser.binding, type = "browser" }],
     [for workflow in local.config.workflows :
     { name = workflow.binding, type = "workflow", workflow_name = workflow.name, script_name = local.config.name }],
     [{ name = "DEEPINFRA_API_KEY", type = "secret_text", text = var.deepinfra_api_key }],
