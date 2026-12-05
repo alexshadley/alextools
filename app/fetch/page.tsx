@@ -303,12 +303,8 @@ export default function Fetch() {
       <link rel="stylesheet" precedence="default" href={FONTS} />
       {sidebarOpen && <button aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} className="absolute inset-0 z-20 bg-[#121212]/30 md:hidden" />}
       <aside className={`absolute inset-y-0 left-0 z-30 flex w-80 shrink-0 flex-col border-r border-[#121212] bg-[#fff7f4] transition-transform md:relative md:w-[340px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="flex items-center justify-between border-b border-[#121212] px-5 py-4">
+        <div className="border-b border-[#121212] px-5 py-4">
           <a href="/fetch" className="text-3xl font-semibold tracking-tight" style={serif}>Fetch</a>
-          <div className="flex text-xs tracking-wide" style={mono}>
-            <span className="bg-[#121212] px-3 py-1.5 text-[#f4d06f]">Inbox</span>
-            <span className="bg-[#f4d06f] px-3 py-1.5">{chats.length} {chats.length === 1 ? 'chat' : 'chats'}</span>
-          </div>
         </div>
         <div className="border-b border-[#121212] px-5 py-3">
           <button onClick={() => void newChat()} className={`${button('primary', 'lg')} w-full justify-between text-sm`} style={mono}>
