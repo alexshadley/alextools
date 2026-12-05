@@ -93,12 +93,10 @@ resource "cloudflare_workers_script" "app" {
     [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
     { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
   )
-  # Creates the FetchBrowser Durable Object class (the "v1" migration in wrangler.json, which local
-  # development uses). A later migration needs old_tag = "v1" and its own steps here.
-  migrations = {
-    new_tag            = "v1"
-    new_sqlite_classes = ["FetchBrowser"]
-  }
+  # Durable Object migrations are one-shot: Cloudflare rejects an upload whose old_tag doesn't match
+  # the script's current tag. The "v1" migration in wrangler.json (creating FetchBrowser) has already
+  # been applied to production, so no migration is sent. To add one, set it here temporarily with
+  # old_tag = "v1", new_tag = "v2" and its steps, deploy once, then remove it again.
   # Workers Logs: persists console output and uncaught exceptions so they can be queried after the fact.
   observability = { enabled = local.config.observability.enabled }
   assets = {
