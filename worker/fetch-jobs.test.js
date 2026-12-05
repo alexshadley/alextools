@@ -153,3 +153,45 @@ test('the Fetch tool creates a job once and links it to its chat', async (t) => 
     JSON.stringify({ title: 'Bad', instructions: 'x', cron: 'every day' })));
   assert.match(invalid.error, /five cron fields/);
 });
+
+test('the Fetch tools list, edit and delete jobs', async (t) => {
+  const app = setup(t);
+  const chat = await app.create();
+  const runId = 'run-1';
+  await app.env.DB.prepare('UPDATE chats SET active_run_id = ? WHERE id = ?').bind(runId, chat.id).run();
+  const context = { chatId: chat.id, runId, toolCallId: 'call-1', timeZone: 'UTC' };
+  const tool = async (name, args) => JSON.parse(await executeScheduleTool(app.env, context, name, JSON.stringify(args)));
+
+  const job = await createJob(app, { cron: '0 8 * * *', timezone: 'America/New_York' });
+  const gone = await createJob(app, { title: 'Gone' });
+  await app.call(`/fetch/api/jobs/${gone.id}`, { method: 'DELETE' });
+
+  const listed = await tool('schedule_job_list', {});
+  assert.deepEqual(listed.jobs.map((item) => item.id), [job.id]);
+  assert.equal(listed.jobs[0].instructions, 'Summarize unread email');
+  assert.equal(listed.jobs[0].nextRuns.length, 3);
+
+  const updated = await tool('schedule_job_update', { job_id: job.id, cron: '30 9 * * 1' });
+  assert.equal(updated.updated, true);
+  assert.equal(updated.job.timezone, 'America/New_York');
+  const { job: detail } = await (await app.call(`/fetch/api/jobs/${job.id}`)).json();
+  assert.equal(detail.cron, '30 9 * * 1');
+  assert.equal(detail.title, 'Inbox digest');
+  assert.equal(detail.instructions, 'Summarize unread email');
+  assert.notEqual(detail.nextRunAt, job.nextRunAt);
+
+  assert.match((await tool('schedule_job_update', { job_id: job.id, cron: 'nope' })).error, /five cron fields/);
+  assert.match((await tool('schedule_job_update', { job_id: gone.id, title: 'Back' })).error, /No running automation/);
+  assert.match((await tool('schedule_job_delete', { job_id: 'missing' })).error, /No running automation/);
+
+  const deleted = await tool('schedule_job_delete', { job_id: job.id });
+  assert.equal(deleted.deleted, true);
+  const { job: after } = await (await app.call(`/fetch/api/jobs/${job.id}`)).json();
+  assert.ok(after.deletedAt);
+  assert.deepEqual((await tool('schedule_job_list', {})).jobs, []);
+
+  // Another user's jobs are invisible to the tools.
+  await app.env.DB.prepare('UPDATE scheduled_jobs SET user_email = ?, deleted_at = NULL').bind('other@example.com').run();
+  assert.deepEqual((await tool('schedule_job_list', {})).jobs, []);
+  assert.match((await tool('schedule_job_delete', { job_id: job.id })).error, /No running automation/);
+});

@@ -17,15 +17,17 @@
 
 import { ChromeListeners } from './chromeListeners';
 import { ConnectionBroker } from './connectionBroker';
+import { FetchServer, isPairingOrigin } from './fetchServer';
 import { TabGroupManager } from './tabGroupManager';
 import { TabPicker } from './tabPicker';
 import { TabRegistry } from './tabRegistry';
 
-import type { PageMessage } from './types';
+import type { ExternalMessage, PageMessage } from './types';
 
 class Extension {
   private _broker: ConnectionBroker;
   private _picker: TabPicker;
+  private _fetch: FetchServer;
   private _ready: Promise<unknown>;
 
   constructor() {
@@ -35,7 +37,9 @@ class Extension {
     this._ready = Promise.all([registry.ready, groups.ready]);
     this._picker = new TabPicker(registry, groups);
     this._broker = new ConnectionBroker(registry, groups, this._picker, listeners);
+    this._fetch = new FetchServer(this._broker, this._ready);
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
+    chrome.runtime.onMessageExternal.addListener(this._onExternalMessage.bind(this));
     chrome.action.onClicked.addListener(() => void this._showManagePage());
   }
 
@@ -58,6 +62,19 @@ class Extension {
     return true;
   }
 
+  // Only pages on a pairing origin can send messages (see externally_connectable in the manifest).
+  private _onExternalMessage(message: ExternalMessage, sender: chrome.runtime.MessageSender, sendResponse: (response: object) => void): boolean {
+    const origin = sender.origin ?? (sender.url ? new URL(sender.url).origin : '');
+    if (message?.type !== 'fetchPair' || !isPairingOrigin(origin)) {
+      sendResponse({ success: false, error: 'Unsupported message' });
+      return false;
+    }
+    this._fetch.pair(origin, message.token).then(
+        () => sendResponse({ success: true }),
+        error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
   private async _handleMessage(message: PageMessage, senderTabId: number | undefined): Promise<object | void> {
     await this._ready;
     switch (message.type) {
@@ -71,6 +88,18 @@ class Extension {
         return { sessions: this._broker.status() };
       case 'disconnect':
         return this._broker.disconnect(message.sessionId);
+      case 'getFetchStatus':
+        return { fetch: this._fetch.status() };
+      case 'openFetchPairing': {
+        if (!isPairingOrigin(message.serverUrl))
+          throw new Error('Enter https://alextools.io or a local development server.');
+        const url = new URL('/fetch', message.serverUrl);
+        url.searchParams.set('pair_browser', chrome.runtime.id);
+        await chrome.tabs.create({ url: url.toString() });
+        return;
+      }
+      case 'unpairFetch':
+        return await this._fetch.unpair();
       case 'keepalive':
         // The message itself resets the idle timer of the service worker.
         return;

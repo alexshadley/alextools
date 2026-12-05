@@ -5,7 +5,7 @@ import { mono, serif, Spinner } from './ui';
 export type Step =
   | { id: string; kind: 'thinking'; content: string }
   | { id: string; kind: 'text'; content: string }
-  | { id: string; kind: 'tool'; name: string; arguments: string; status: 'pending' | 'running' | 'done' | 'error'; result?: string };
+  | { id: string; kind: 'tool'; name: string; arguments: string; status: 'pending' | 'running' | 'done' | 'error'; result?: string; wakeAt?: string };
 
 type ToolStep = Extract<Step, { kind: 'tool' }>;
 type Json = Record<string, unknown>;
@@ -165,6 +165,54 @@ function ToolIcon() {
   );
 }
 
+function BrowserIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Browser">
+      <rect x="1.75" y="2.75" width="12.5" height="10.5" />
+      <path d="M1.75 5.75h12.5" />
+    </svg>
+  );
+}
+
+// [working, done] titles for each browser tool.
+const BROWSER_TITLES: Record<string, [string, string]> = {
+  browser_tabs: ['Checking tabs', 'Checked tabs'],
+  browser_open: ['Opening page', 'Opened page'],
+  browser_navigate: ['Loading page', 'Loaded page'],
+  browser_back: ['Going back', 'Went back'],
+  browser_snapshot: ['Reading page', 'Read page'],
+  browser_find: ['Searching page', 'Searched page'],
+  browser_click: ['Clicking', 'Clicked'],
+  browser_type: ['Typing', 'Typed'],
+  browser_select: ['Choosing option', 'Chose option'],
+  browser_press: ['Pressing key', 'Pressed key'],
+  browser_scroll: ['Scrolling', 'Scrolled'],
+  browser_wait: ['Waiting', 'Waited'],
+  browser_close: ['Closing tab', 'Closed tab'],
+};
+
+function browserCard(step: ToolStep, done: boolean, args: Json): CardView {
+  const raw = step.result ?? '';
+  // Results that show a page start with "Tab <id>: <title>" and "URL: <url>", after an optional note.
+  const title = /^Tab \d+: (.*)$/m.exec(raw)?.[1];
+  const url = /^URL: (.*)$/m.exec(raw)?.[1] ?? str(args.url);
+  const action = [
+    str(args.ref) && `ref ${str(args.ref)}`,
+    str(args.text) && `“${str(args.text)}”`,
+    str(args.key), str(args.option), str(args.direction),
+  ].filter(Boolean).join(' · ');
+  const [working, finished] = BROWSER_TITLES[step.name] ?? [step.name, step.name];
+  return {
+    icon: <BrowserIcon />,
+    title: done ? finished : working,
+    primary: title ? <span className="font-semibold" style={serif}>{title}</span> : undefined,
+    meta: [action, url].filter(Boolean).join(' · ') || undefined,
+    details: step.status === 'done' && raw ? (
+      <pre className="max-h-80 overflow-auto px-4 py-3 text-[11px] font-light whitespace-pre-wrap break-words" style={mono}>{raw}</pre>
+    ) : undefined,
+  };
+}
+
 type CardView = {
   icon: ReactNode;
   title: string;
@@ -239,6 +287,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
   const result = asObject(parseJson(raw));
   const parsed = parseJson(raw) !== undefined;
 
+  if (step.name in BROWSER_TITLES) return browserCard(step, done, args);
   switch (step.name) {
     case 'gmail_search': {
       const messages = (parsed ? (Array.isArray(result.messages) ? result.messages : []) : salvageObjects(raw, 'messages')) as EmailSummary[];
@@ -337,6 +386,18 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         meta: !fact && str(args.fact_id) ? `Fact ${str(args.fact_id)}` : undefined,
       };
     }
+    case 'sleep': {
+      const minutes = typeof args.minutes === 'number' ? args.minutes : 0;
+      const length = minutes >= 1 ? `${+minutes.toFixed(1)} min` : `${Math.round(minutes * 60)} sec`;
+      const until = step.wakeAt ? new Date(step.wakeAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+      return {
+        icon: <ClockIcon />,
+        // A stopped sleep never finished, so only a completed one reads as slept.
+        title: step.status === 'done' ? `Slept ${length}` : `Sleeping ${length}`,
+        primary: str(args.reason) ? <span style={serif}>{str(args.reason)}</span> : undefined,
+        meta: until ? `${step.status === 'done' ? 'Woke at' : 'Until'} ${until}` : undefined,
+      };
+    }
     case 'schedule_job_create': {
       const job = asObject(result.job);
       const nextRuns = Array.isArray(job.nextRuns) ? job.nextRuns.map(str) : [];
@@ -351,6 +412,46 @@ function cardFor(step: ToolStep, done: boolean): CardView {
           </div>}
           <EmailBody>{str(args.instructions)}</EmailBody>
         </>,
+      };
+    }
+    case 'schedule_job_list': {
+      const jobs = Array.isArray(result.jobs) ? result.jobs.map(asObject) : [];
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Checked automations' : 'Checking automations',
+        meta: step.status === 'done' ? `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}` : undefined,
+        details: jobs.length ? <div className="space-y-1 px-4 py-2.5">
+          {jobs.map((job) => <div key={str(job.id)} className="flex gap-3 text-[11px] tracking-wide" style={mono}>
+            <span className="min-w-0 flex-1 truncate font-medium">{str(job.title)}</span>
+            <span className="shrink-0 font-light">{[str(job.cron), str(job.timezone)].filter(Boolean).join(' · ')}</span>
+          </div>)}
+        </div> : undefined,
+      };
+    }
+    case 'schedule_job_update': {
+      const job = asObject(result.job);
+      const nextRuns = Array.isArray(job.nextRuns) ? job.nextRuns.map(str) : [];
+      const changed = ['title', 'instructions', 'cron', 'timezone'].filter((key) => key in args);
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Edited automation' : 'Editing automation',
+        primary: <span className="font-semibold" style={serif}>{str(job.title) || str(args.title) || 'Automation'}</span>,
+        meta: [str(job.cron), str(job.timezone), changed.length ? `Changed ${changed.join(', ')}` : ''].filter(Boolean).join(' · ') || undefined,
+        details: job.instructions ? <>
+          {nextRuns.length > 0 && <div className="space-y-1 border-b border-[#121212]/15 px-4 py-2.5">
+            {nextRuns.map((run, index) => <Field key={run} label={index ? '' : 'Next'}>{run}</Field>)}
+          </div>}
+          <EmailBody>{str(job.instructions)}</EmailBody>
+        </> : undefined,
+      };
+    }
+    case 'schedule_job_delete': {
+      const job = asObject(result.job);
+      return {
+        icon: <ClockIcon />,
+        title: done ? 'Archived automation' : 'Archiving automation',
+        primary: job.title ? <span className="font-semibold" style={serif}>{str(job.title)}</span> : undefined,
+        meta: job.title ? 'Restore it from Automations › Archived' : undefined,
       };
     }
     default: {

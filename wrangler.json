@@ -24,6 +24,10 @@
       "class_name": "FetchAgentWorkflow"
     }
   ],
+  "durable_objects": {
+    "bindings": [{ "name": "FETCH_BROWSER", "class_name": "FetchBrowser" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FetchBrowser"] }],
   "build": {
     "command": "pnpm build",
     "watch_dir": ["app", "public", "scripts", "index.html", "vite.config.ts", "postcss.config.mjs"]
