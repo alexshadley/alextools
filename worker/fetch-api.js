@@ -5,6 +5,7 @@ import {
 import {
   cleanFact, createFact, deleteFact, FactError, findFact, listFacts, restoreFact, updateFact,
 } from './fetch-facts.js';
+import { handleBrowserApi } from './fetch-browser.js';
 import { handleJobsApi } from './fetch-jobs.js';
 import { handleMcpApi } from './fetch-mcp.js';
 import { applyRunEvent, chatFromRow, findChat, startWorkflow } from './fetch-store.js';
@@ -265,6 +266,9 @@ export async function handleFetchApi(request, env, path, auth) {
   const email = session.email;
 
   if (path.startsWith('/fetch/api/facts')) return handleFacts(request, env, path, email);
+  if (path === '/fetch/api/browser' || path === '/fetch/api/browser/pair') {
+    return handleBrowserApi(request, env, path, email);
+  }
   if (path === '/fetch/mcp/callback' || path === '/fetch/api/mcp' || path.startsWith('/fetch/api/mcp/')) {
     return handleMcpApi(request, env, path, email);
   }

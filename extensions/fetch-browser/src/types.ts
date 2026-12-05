@@ -48,10 +48,22 @@ export type SessionStatus = {
   tabIds: number[];
 };
 
+export type FetchStatus = {
+  state: 'unpaired' | 'connecting' | 'connected' | 'offline';
+  serverUrl?: string;
+  error?: string;
+};
+
+// Sent by a Fetch page on a pairing origin, with a token it got from its server.
+export type ExternalMessage = { type: 'fetchPair', token: string };
+
 export type PageMessage =
   | { type: 'connectionRequested', mcpRelayUrl: string }
   | { type: 'getCandidates' }
   | { type: 'connect', options: SessionOptions, selection: Selection }
   | { type: 'keepalive' }
   | { type: 'getStatus' }
-  | { type: 'disconnect', sessionId: number };
+  | { type: 'disconnect', sessionId: number }
+  | { type: 'getFetchStatus' }
+  | { type: 'openFetchPairing', serverUrl: string }
+  | { type: 'unpairFetch' };

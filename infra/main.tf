@@ -84,10 +84,18 @@ resource "cloudflare_workers_script" "app" {
     [{ name = "DB", type = "d1", id = cloudflare_d1_database.fetch.id }],
     [for workflow in local.config.workflows :
     { name = workflow.binding, type = "workflow", workflow_name = workflow.name, script_name = local.config.name }],
+    [for binding in local.config.durable_objects.bindings :
+    { name = binding.name, type = "durable_object_namespace", class_name = binding.class_name }],
     [{ name = "DEEPINFRA_API_KEY", type = "secret_text", text = var.deepinfra_api_key }],
     [for name in ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "ALLOWED_EMAIL"] :
     { name = name, type = "secret_text", text = var.fetch_secrets[name] }],
   )
+  # Creates the FetchBrowser Durable Object class (the "v1" migration in wrangler.json, which local
+  # development uses). A later migration needs old_tag = "v1" and its own steps here.
+  migrations = {
+    new_tag            = "v1"
+    new_sqlite_classes = ["FetchBrowser"]
+  }
   # Workers Logs: persists console output and uncaught exceptions so they can be queried after the fact.
   observability = { enabled = local.config.observability.enabled }
   assets = {

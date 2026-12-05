@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import BrowserSettings from './browser';
 import Connections from './connections';
 import Facts from './facts';
 import { button, mono, serif } from './ui';
@@ -34,6 +35,7 @@ export default function Settings({ user, section, onClose, onOpenChat }: {
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
           <Facts onOpenChat={onOpenChat} />
           <div ref={connectionsRef} className="mt-10 scroll-mt-6"><Connections /></div>
+          <div className="mt-10"><BrowserSettings /></div>
           <section className="mt-10 flex flex-col gap-4">
             <h3 className="text-2xl leading-tight font-semibold" style={serif}>Account</h3>
             <div className="flex items-center gap-3 border border-[#121212] py-2 pr-2.5 text-[11px] tracking-wide" style={mono}>

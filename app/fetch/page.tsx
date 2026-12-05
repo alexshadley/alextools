@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PairBrowser, takePairingRequest } from './browser';
 import { type Draft, DraftsPane } from './drafts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
@@ -55,6 +56,7 @@ export default function Fetch() {
   // The MCP OAuth callback returns to ?view=connections; older links use ?view=facts.
   const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts', 'connections'].includes(new URLSearchParams(location.search).get('view') ?? ''));
   const [settingsSection, setSettingsSection] = useState<'connections' | undefined>(() => new URLSearchParams(location.search).get('view') === 'connections' ? 'connections' : undefined);
+  const [pairingExtension, setPairingExtension] = useState(takePairingRequest);
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -433,6 +435,7 @@ export default function Fetch() {
         />
       )}
 
+      {pairingExtension && <PairBrowser extensionId={pairingExtension} onClose={() => setPairingExtension(null)} />}
       {settingsOpen && <Settings user={user} section={settingsSection} onClose={closeSettings} onOpenChat={(id) => { closeSettings(); openChat(id); }} />}
     </div>
   );

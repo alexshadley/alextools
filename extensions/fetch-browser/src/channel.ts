@@ -33,8 +33,8 @@ export class Channel implements ClientChannel {
   onMessage?: (message: any) => void;
   onClose?: () => void;
 
-  static async open(url: string): Promise<Channel> {
-    const ws = new WebSocket(url);
+  static async open(url: string, protocols?: string[]): Promise<Channel> {
+    const ws = new WebSocket(url, protocols);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
@@ -44,7 +44,7 @@ export class Channel implements ClientChannel {
       });
     } catch (error: any) {
       ws.close();
-      throw new Error(`Failed to connect to MCP relay: ${error.message}`);
+      throw new Error(`Failed to connect to ${new URL(url).host}: ${error.message}`);
     } finally {
       clearTimeout(timer);
     }
