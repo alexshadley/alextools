@@ -53,7 +53,13 @@ async function proxy(request, upstream, filename) {
 // Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET, ALLOWED_EMAIL.
 // The session cookie is AES-GCM encrypted JSON holding the email and Google refresh token,
 // so the app does not need a separate account table.
-const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/gmail.modify';
+// Each Google API behind these scopes must also be enabled in the OAuth client's Cloud project.
+const GOOGLE_SCOPES = [
+  'openid',
+  'email',
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/calendar',
+].join(' ');
 const COOKIE = 'fetch_session';
 const STATE_COOKIE = 'fetch_oauth_state';
 const SESSION_TTL = 30 * 24 * 60 * 60;
