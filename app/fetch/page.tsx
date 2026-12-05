@@ -77,6 +77,7 @@ export default function Fetch() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(true);
   const [archivedOpen, setArchivedOpen] = useState(false);
   // The MCP OAuth callback returns to ?view=connections; older links use ?view=facts.
   const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts', 'connections'].includes(new URLSearchParams(location.search).get('view') ?? ''));
@@ -346,7 +347,8 @@ export default function Fetch() {
   const cost = (visibleChat?.turns ?? []).reduce((total, turn) => (
     total + Object.values(turn.costs ?? {}).reduce((sum, amount) => sum + amount, 0)
   ), 0);
-  const openChats = chats.filter((chat) => chat.progress !== 'done');
+  const openChats = chats.filter((chat) => chat.progress !== 'done' && !chat.scheduledJobId);
+  const automationRuns = chats.filter((chat) => chat.progress !== 'done' && chat.scheduledJobId);
   const doneChats = chats.filter((chat) => chat.progress === 'done');
   const chatRow = (chat: ChatSummary) => {
     const done = chat.progress === 'done';
@@ -471,6 +473,10 @@ export default function Fetch() {
                 {openChats.map(chatRow)}
                 <SectionHeading label="Done" count={doneChats.length} open={doneOpen} onToggle={() => setDoneOpen((open) => !open)} />
                 {doneOpen && doneChats.map(chatRow)}
+                {automationRuns.length > 0 && <>
+                  <SectionHeading label="Automation runs" count={automationRuns.length} open={runsOpen} onToggle={() => setRunsOpen((open) => !open)} />
+                  {runsOpen && automationRuns.map(chatRow)}
+                </>}
               </>}
         </nav>}
         <div className="border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
