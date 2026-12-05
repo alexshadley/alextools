@@ -13,6 +13,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  "ai": { "binding": "AI", "remote": true },
+  "browser": { "binding": "BROWSER", "remote": true },
   "observability": { "enabled": true },
   "triggers": { "crons": ["*/10 * * * *"] },
   "workflows": [
