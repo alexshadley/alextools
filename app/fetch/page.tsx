@@ -376,7 +376,7 @@ export default function Fetch() {
       </div>
     );
   };
-  const runningJobs = (jobs ?? []).filter((job) => !job.deletedAt);
+  const activeJobs = (jobs ?? []).filter((job) => !job.deletedAt);
   const archivedJobs = (jobs ?? []).filter((job) => job.deletedAt);
   const jobRow = (job: Job) => {
     const archived = Boolean(job.deletedAt);
@@ -466,9 +466,9 @@ export default function Fetch() {
           <nav className="flex-1 overflow-y-auto" aria-label="Automations">
             {jobs === null ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading automations…</div>
               : <>
-                <SectionHeading label="Running" count={runningJobs.length} />
-                {runningJobs.length === 0 && <p className="border-b border-[#121212] px-5 py-3 text-base" style={serif}>Nothing running.</p>}
-                {runningJobs.map(jobRow)}
+                <SectionHeading label="Active" count={activeJobs.length} />
+                {activeJobs.length === 0 && <p className="border-b border-[#121212] px-5 py-3 text-base" style={serif}>No active automations.</p>}
+                {activeJobs.map(jobRow)}
                 <SectionHeading label="Archived" count={archivedJobs.length} open={archivedOpen} onToggle={() => setArchivedOpen((open) => !open)} />
                 {archivedOpen && archivedJobs.map(jobRow)}
               </>}
@@ -504,7 +504,7 @@ export default function Fetch() {
             </div>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <Jobs jobId={jobId} onSelectJob={openJobs} onOpenChat={openChat} onJobsChange={setJobs} />
+            <Jobs jobId={jobId} models={models} defaultModel={newModel} onSelectJob={openJobs} onOpenChat={openChat} onJobsChange={setJobs} />
           </div>
         </> : <>
         <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">

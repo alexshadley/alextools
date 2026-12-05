@@ -1,8 +1,9 @@
-// Scheduled jobs: a cron expression plus startup instructions. A Cron Trigger calls runDueJobs
+// Scheduled jobs: a cron expression, startup instructions, and the model each run uses. A Cron Trigger calls runDueJobs
 // every 10 minutes. Each due job starts an ordinary Fetch chat whose first message is the job's
 // instructions, so the run appears in the sidebar and the user can keep talking to it.
 import { CronError, isValidTimeZone, nextRun, parseCron, upcomingRuns } from './cron.js';
 import { openSession, sealSession } from './fetch-crypto.js';
+import { isModel, MODELS, modelFor } from './fetch-models.js';
 import { startWorkflow } from './fetch-store.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -54,7 +55,12 @@ export function validateJobInput(input, existing = {}) {
   if (nextRun(cron, timezone, Date.now()) === null) {
     throw new JobInputError('That schedule never runs in the next five years.');
   }
-  return { title, instructions, cron, timezone };
+  // A stored model that is missing or no longer offered falls back to the default.
+  const model = input.model ?? modelFor(existing.model).id;
+  if (!isModel(model)) {
+    throw new JobInputError(`Unknown model “${model}”. Choose one of: ${MODELS.map((entry) => entry.id).join(', ')}.`);
+  }
+  return { title, instructions, cron, timezone, model };
 }
 
 function jobFromRow(row, runs = []) {
@@ -64,6 +70,7 @@ function jobFromRow(row, runs = []) {
     instructions: row.instructions,
     cron: row.cron,
     timezone: row.timezone,
+    model: modelFor(row.model).id,
     nextRunAt: row.deleted_at ? null : row.next_run_at,
     lastRunAt: row.last_run_at,
     sourceChatId: row.source_chat_id,
@@ -158,11 +165,11 @@ export async function spawnJobChat(env, job, scheduledFor) {
     assistant,
   ];
   await env.DB.prepare(`
-    INSERT INTO chats (id, user_email, title, turns, status, status_detail, active_run_id,
+    INSERT INTO chats (id, user_email, title, model, turns, status, status_detail, active_run_id,
                        active_oauth_token, scheduled_job_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
-    chatId, job.user_email, job.title, JSON.stringify(turns),
+    chatId, job.user_email, job.title, modelFor(job.model).id, JSON.stringify(turns),
     credential ? 'running' : 'idle', credential ? 'Starting automation…' : null,
     credential ? runId : null, credential?.oauth_token ?? null, job.id, now, now,
   ).run();
@@ -231,9 +238,9 @@ export async function handleJobsApi(request, env, path, auth) {
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
         await env.DB.prepare(`
-          INSERT INTO scheduled_jobs (id, user_email, title, instructions, cron, timezone, next_run_at, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(id, email, fields.title, fields.instructions, fields.cron, fields.timezone,
+          INSERT INTO scheduled_jobs (id, user_email, title, instructions, cron, timezone, model, next_run_at, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(id, email, fields.title, fields.instructions, fields.cron, fields.timezone, fields.model,
           nextRunAfter(fields, Date.now()), now, now).run();
         return json({ job: await findJob(env, id, email) }, 201);
       }
@@ -267,9 +274,9 @@ export async function handleJobsApi(request, env, path, auth) {
       await saveSessionCredential(env, auth);
       const scheduleChanged = fields.cron !== row.cron || fields.timezone !== row.timezone;
       await env.DB.prepare(`
-        UPDATE scheduled_jobs SET title = ?, instructions = ?, cron = ?, timezone = ?, next_run_at = ?, updated_at = ?
+        UPDATE scheduled_jobs SET title = ?, instructions = ?, cron = ?, timezone = ?, model = ?, next_run_at = ?, updated_at = ?
         WHERE id = ? AND user_email = ?
-      `).bind(fields.title, fields.instructions, fields.cron, fields.timezone,
+      `).bind(fields.title, fields.instructions, fields.cron, fields.timezone, fields.model,
         scheduleChanged ? nextRunAfter(fields, Date.now()) : row.next_run_at, now, id, email).run();
       return json({ job: await findJob(env, id, email) });
     }
@@ -320,6 +327,11 @@ const JOB_FIELDS = {
     description: 'A five-field cron schedule (minute hour day-of-month month day-of-week), e.g. "0 8 * * 1-5" for weekdays at 8:00.',
   },
   timezone: { type: 'string', description: 'IANA time zone for the schedule.' },
+  model: {
+    type: 'string',
+    enum: MODELS.map((model) => model.id),
+    description: `The model each run uses: ${MODELS.map((model) => `${model.id} (${model.name})`).join(', ')}.`,
+  },
 };
 
 export const SCHEDULE_TOOLS = [
@@ -333,6 +345,10 @@ export const SCHEDULE_TOOLS = [
         properties: {
           ...JOB_FIELDS,
           timezone: { ...JOB_FIELDS.timezone, description: "IANA time zone for the schedule. Defaults to the user's current time zone." },
+          model: {
+            ...JOB_FIELDS.model,
+            description: `${JOB_FIELDS.model.description} Defaults to the model this chat runs on; set it only when the user asks for a different one.`,
+          },
         },
         required: ['title', 'instructions', 'cron'],
         additionalProperties: false,
@@ -343,7 +359,7 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_list',
-      description: "List the user's running automations with their IDs, schedules, instructions, and next runs. Use it to find an automation before editing or archiving it.",
+      description: "List the user's active automations with their IDs, schedules, models, instructions, and next runs. Use it to find an automation before editing or archiving it.",
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -400,6 +416,7 @@ function describeJob(job, { instructions = false } = {}) {
     title: job.title,
     cron: job.cron,
     timezone: job.timezone,
+    model: modelFor(job.model).id,
     ...(instructions ? { instructions: job.instructions } : {}),
     nextRuns: upcomingRuns(job.cron, job.timezone, Date.now(), 3).map((ms) => describeTime(ms, job.timezone)),
   };
@@ -417,7 +434,7 @@ async function saveChatCredential(env, chat) {
 async function liveJobRow(env, email, jobId) {
   if (typeof jobId !== 'string' || !jobId) throw new JobInputError('job_id is required. Find it with schedule_job_list.');
   const row = await findJobRow(env, jobId, email);
-  if (!row || row.deleted_at) throw new JobInputError('No running automation has that ID. Find it with schedule_job_list.');
+  if (!row || row.deleted_at) throw new JobInputError('No active automation has that ID. Find it with schedule_job_list.');
   return row;
 }
 
@@ -433,7 +450,7 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
     }
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new JobInputError('Tool arguments must be a JSON object.');
     const chat = await env.DB.prepare(
-      'SELECT user_email, active_oauth_token FROM chats WHERE id = ? AND active_run_id = ?',
+      'SELECT user_email, model, active_oauth_token FROM chats WHERE id = ? AND active_run_id = ?',
     ).bind(chatId, runId).first();
     if (!chat) throw new JobInputError('This chat is no longer running.');
     const email = chat.user_email;
@@ -452,9 +469,9 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
       await saveChatCredential(env, chat);
       const scheduleChanged = fields.cron !== row.cron || fields.timezone !== row.timezone;
       await env.DB.prepare(`
-        UPDATE scheduled_jobs SET title = ?, instructions = ?, cron = ?, timezone = ?, next_run_at = ?, updated_at = ?
+        UPDATE scheduled_jobs SET title = ?, instructions = ?, cron = ?, timezone = ?, model = ?, next_run_at = ?, updated_at = ?
         WHERE id = ? AND user_email = ? AND deleted_at IS NULL
-      `).bind(fields.title, fields.instructions, fields.cron, fields.timezone,
+      `).bind(fields.title, fields.instructions, fields.cron, fields.timezone, fields.model,
         scheduleChanged ? nextRunAfter(fields, Date.now()) : row.next_run_at, new Date().toISOString(), row.id, email).run();
       return JSON.stringify({ updated: true, job: describeJob({ ...row, ...fields }, { instructions: true }) });
     }
@@ -472,16 +489,18 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
       });
     }
 
-    const fields = validateJobInput({ ...args, timezone: args.timezone || timeZone || 'UTC' });
+    const fields = validateJobInput({
+      ...args, timezone: args.timezone || timeZone || 'UTC', model: args.model || modelFor(chat.model).id,
+    });
     await saveChatCredential(env, chat);
     // A deterministic ID keeps a retried Workflow step from creating the job twice.
     const id = await deterministicId(runId, toolCallId);
     const now = new Date().toISOString();
     await env.DB.prepare(`
       INSERT OR IGNORE INTO scheduled_jobs
-        (id, user_email, title, instructions, cron, timezone, next_run_at, source_chat_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(id, email, fields.title, fields.instructions, fields.cron, fields.timezone,
+        (id, user_email, title, instructions, cron, timezone, model, next_run_at, source_chat_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(id, email, fields.title, fields.instructions, fields.cron, fields.timezone, fields.model,
       nextRunAfter(fields, Date.now()), chatId, now, now).run();
     return JSON.stringify({
       created: true,
