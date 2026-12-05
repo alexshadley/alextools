@@ -5,7 +5,7 @@ import { mono, serif, Spinner } from './ui';
 export type Step =
   | { id: string; kind: 'thinking'; content: string }
   | { id: string; kind: 'text'; content: string }
-  | { id: string; kind: 'tool'; name: string; arguments: string; status: 'pending' | 'running' | 'done' | 'error'; result?: string };
+  | { id: string; kind: 'tool'; name: string; arguments: string; status: 'pending' | 'running' | 'done' | 'error'; result?: string; wakeAt?: string };
 
 type ToolStep = Extract<Step, { kind: 'tool' }>;
 type Json = Record<string, unknown>;
@@ -335,6 +335,18 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         title: `${done ? verb[1] : verb[0]} ${step.name === 'facts_record' ? 'a fact' : 'fact'}`,
         primary: fact ? <span style={serif}>{fact}</span> : undefined,
         meta: !fact && str(args.fact_id) ? `Fact ${str(args.fact_id)}` : undefined,
+      };
+    }
+    case 'sleep': {
+      const minutes = typeof args.minutes === 'number' ? args.minutes : 0;
+      const length = minutes >= 1 ? `${+minutes.toFixed(1)} min` : `${Math.round(minutes * 60)} sec`;
+      const until = step.wakeAt ? new Date(step.wakeAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+      return {
+        icon: <ClockIcon />,
+        // A stopped sleep never finished, so only a completed one reads as slept.
+        title: step.status === 'done' ? `Slept ${length}` : `Sleeping ${length}`,
+        primary: str(args.reason) ? <span style={serif}>{str(args.reason)}</span> : undefined,
+        meta: until ? `${step.status === 'done' ? 'Woke at' : 'Until'} ${until}` : undefined,
       };
     }
     case 'schedule_job_create': {
