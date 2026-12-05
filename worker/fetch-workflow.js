@@ -3,6 +3,9 @@ import {
   BROWSER_TOOL_STATUSES, BROWSER_TOOLS, browserPrompt, browserStatus, elideOlderSnapshots, executeBrowserTool,
   isBrowserTool,
 } from './fetch-browser.js';
+import {
+  ACTION_TOOL_STATUSES, ACTION_TOOLS, describeActions, executeActionTool, listActions, PROPOSE_ACTION_TOOL,
+} from './fetch-actions.js';
 import { openSession } from './fetch-crypto.js';
 import {
   describeDrafts, DRAFT_TOOL_STATUSES, DRAFT_TOOLS, executeDraftTool, listDrafts,
@@ -139,6 +142,7 @@ function toolCallsFrom(fragments, iteration) {
 function statusFor(name, routes) {
   if (Object.hasOwn(routes, name)) return `Using ${routes[name].server}…`;
   if (isBrowserTool(name)) return BROWSER_TOOL_STATUSES[name];
+  if (Object.hasOwn(ACTION_TOOL_STATUSES, name)) return ACTION_TOOL_STATUSES[name];
   if (Object.hasOwn(DRAFT_TOOL_STATUSES, name)) return DRAFT_TOOL_STATUSES[name];
   if (Object.hasOwn(WEB_TOOL_STATUSES, name)) return WEB_TOOL_STATUSES[name];
   if (SCHEDULE_TOOL_NAMES.has(name)) return SCHEDULE_TOOL_STATUSES[name];
@@ -263,7 +267,7 @@ async function executeToolOnce(env, context, call, getAccessToken) {
       VALUES (?, ?, ?, 'running', ?)
     `).bind(runId, call.id, name, new Date().toISOString()).run();
   }
-  // Fact and draft tools are safe to retry: new rows take IDs derived from the run and tool call.
+  // Fact, draft, and proposed-action tools are safe to retry: new rows take IDs derived from the run and tool call.
   let result;
   const route = Object.hasOwn(context.mcpRoutes, name) ? context.mcpRoutes[name] : null;
   if ((route || isBrowserTool(name) || name === SEND_TO_SELF_TOOL) && existing) {
@@ -271,6 +275,8 @@ async function executeToolOnce(env, context, call, getAccessToken) {
     result = JSON.stringify({ error: 'This tool call was interrupted and may or may not have taken effect. Check before retrying.' });
   } else if (route) {
     result = await callMcpTool(env, context.email, route, call.function.arguments);
+  } else if (name === PROPOSE_ACTION_TOOL) {
+    result = await executeActionTool(env, { ...context, callId: call.id }, call.function.arguments);
   } else if (isBrowserTool(name)) {
     result = await executeBrowserTool(env, context.email, name, call.function.arguments);
   } else if (name.startsWith('facts_')) {
@@ -330,6 +336,7 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
 
     try {
       const drafts = await step.do('load-drafts', STEP_CONFIG, () => listDrafts(this.env, chatId));
+      const actions = await step.do('load-actions', STEP_CONFIG, () => listActions(this.env, chatId));
       // The chat's owner scopes the facts shown to and edited by this run.
       const chat = await step.do('load-chat', STEP_CONFIG, async () => {
         const row = await this.env.DB.prepare('SELECT user_email, model FROM chats WHERE id = ?').bind(chatId).first();
@@ -345,8 +352,9 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
       const browser = email
         ? await step.do('load-browser', STEP_CONFIG, () => browserStatus(this.env, email))
         : { paired: false, connected: false };
-      const tools = [...TOOLS, ...mcp.tools, ...(browser.paired ? BROWSER_TOOLS : [])];
-      const extra = [mcpPrompt(mcp), browser.paired ? browserPrompt(browser) : ''].filter(Boolean).join('\n\n');
+      const tools = [...TOOLS, ...mcp.tools, ...(browser.paired ? [...BROWSER_TOOLS, ...ACTION_TOOLS] : [])];
+      const extra = [mcpPrompt(mcp), browser.paired ? browserPrompt(browser) : '', describeActions(actions)]
+        .filter(Boolean).join('\n\n');
       const maxIterations = browser.paired ? MAX_BROWSER_ITERATIONS : MAX_ITERATIONS;
       const browserCallIds = new Set();
       const messages = [
@@ -386,7 +394,7 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
             continue;
           }
           const isBrowser = isBrowserTool(call.function.name);
-          const noRetry = isBrowser || Object.hasOwn(mcp.routes, call.function.name);
+          const noRetry = isBrowser || call.function.name === PROPOSE_ACTION_TOOL || Object.hasOwn(mcp.routes, call.function.name);
           const result = await step.do(`tool-${iteration}-${index}`, noRetry ? MCP_STEP_CONFIG : STEP_CONFIG, async () => {
             await applyRunEvent(this.env, chatId, runId, {
               type: 'status', detail: statusFor(call.function.name, mcp.routes),

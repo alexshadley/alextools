@@ -10,6 +10,10 @@ const MAX_SNAPSHOT = 40_000;
 const MAX_TEXT = 400;
 const MAX_FIND_RESULTS = 60;
 const SETTLE_TIMEOUT_MS = 10_000;
+// Screenshots of proposed actions are stored in D1, so they are kept small.
+const SCREENSHOT_WIDTH = 960;
+const SCREENSHOT_QUALITY = 60;
+const SCREENSHOT_TIMEOUT_MS = 8_000;
 
 export class BrowserToolError extends Error {}
 
@@ -257,7 +261,7 @@ function httpUrl(value) {
 
 /**
  * Creates the tool implementations.
- * `send(method, params, sessionId)` sends one CDP command to the extension.
+ * `send(method, params, sessionId, timeoutMs)` sends one CDP command to the extension.
  * `state` stores small values between tool calls: `get(key)` and `put(key, value)`.
  */
 export function browserTools(send, state) {
@@ -406,7 +410,105 @@ export function browserTools(send, state) {
     await settle(tab.sessionId, { delay: 300 });
   }
 
+  // The element's bounding box in viewport CSS pixels.
+  async function box(session, backendNodeId) {
+    const { quads } = await send('DOM.getContentQuads', { backendNodeId }, session)
+      .catch(() => fail('That element is not visible on the page.'));
+    if (!quads?.length) fail('That element is not visible on the page.');
+    const xs = quads.flatMap((quad) => [quad[0], quad[2], quad[4], quad[6]]);
+    const ys = quads.flatMap((quad) => [quad[1], quad[3], quad[5], quad[7]]);
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+  }
+
+  // A small JPEG of the visible part of the page, or null if Chrome cannot take one (some background tabs).
+  async function screenshot(session, viewport) {
+    try {
+      // The clip is in CSS pixels and its scale sets the image's size in those pixels, whatever the screen's density.
+      const { data } = await send('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: SCREENSHOT_QUALITY,
+        clip: {
+          x: viewport.pageX,
+          y: viewport.pageY,
+          width: viewport.clientWidth,
+          height: viewport.clientHeight,
+          scale: Math.min(1, SCREENSHOT_WIDTH / viewport.clientWidth),
+        },
+      }, session, SCREENSHOT_TIMEOUT_MS);
+      return typeof data === 'string' && data ? `data:image/jpeg;base64,${data}` : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The element's role and accessible name, as the snapshot shows it, e.g. `button "Send"`.
+  async function describeNode(session, backendNodeId) {
+    const { nodes } = await send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false }, session)
+      .catch(() => ({ nodes: [] }));
+    const node = nodes?.find((candidate) => candidate.backendDOMNodeId === backendNodeId && !candidate.ignored) ?? nodes?.[0];
+    const role = node?.role?.value ?? 'element';
+    const name = clean(node?.name?.value, 120);
+    return `${role}${name ? ` ${quote(name)}` : ''}`;
+  }
+
   return {
+    /**
+     * Not an agent tool. Records what clicking an element would do, without clicking it: a screenshot of
+     * the tab, the element's box as fractions of the screenshot, and enough to click it later.
+     */
+    async proposeClick({ tab: tabId, ref }) {
+      const tab = await tabFor(tabId);
+      const session = tab.sessionId;
+      const backendNodeId = await nodeFor(tab, ref);
+      await send('DOM.scrollIntoViewIfNeeded', { backendNodeId }, session).catch(() => {});
+      await sleep(150);
+      const [{ frameTree }, { cssVisualViewport: viewport }, rect, target] = await Promise.all([
+        send('Page.getFrameTree', {}, session),
+        send('Page.getLayoutMetrics', {}, session),
+        box(session, backendNodeId),
+        describeNode(session, backendNodeId),
+      ]);
+      const fraction = (value, size) => Math.min(Math.max(value / size, 0), 1);
+      const round = (value) => Math.round(value * 10_000) / 10_000;
+      const left = fraction(rect.left, viewport.clientWidth);
+      const top = fraction(rect.top, viewport.clientHeight);
+      return {
+        tabId: tab.tabId,
+        url: frameTree.frame.url,
+        title: clean(tab.title, 200),
+        loaderId: frameTree.frame.loaderId,
+        backendNodeId,
+        target,
+        screenshot: await screenshot(session, viewport),
+        highlight: {
+          x: round(left),
+          y: round(top),
+          width: round(fraction(rect.right, viewport.clientWidth) - left),
+          height: round(fraction(rect.bottom, viewport.clientHeight) - top),
+        },
+      };
+    },
+
+    /** Not an agent tool. Clicks an element the user approved, if its page has not changed since. */
+    async performClick({ tabId, url, loaderId: loader, backendNodeId }) {
+      const tab = (await listTabs()).find((candidate) => candidate.tabId === tabId);
+      if (!tab) fail('That tab was closed or left the “Fetch” tab group, so nothing was clicked.');
+      const session = tab.sessionId;
+      await prepare(session);
+      const { frameTree } = await send('Page.getFrameTree', {}, session);
+      if (frameTree.frame.loaderId !== loader || frameTree.frame.url !== url) {
+        fail('The page changed since Fetch proposed this, so nothing was clicked. Ask Fetch to propose it again.');
+      }
+      const point = await center(session, backendNodeId)
+        .catch(() => fail('The element is no longer on the page, so nothing was clicked. Ask Fetch to propose it again.'));
+      const hit = await callOn(session, backendNodeId, HIT_TEST, [point.x, point.y]);
+      if (hit !== 'ok') fail('Something on the page covers the element now, so nothing was clicked. Close it and try again.');
+      await mouseClick(session, point);
+      await settle(session);
+      const after = await send('Page.getFrameTree', {}, session);
+      return { url: after.frameTree.frame.url };
+    },
+
     async browser_tabs() {
       const tabs = await listTabs();
       return describeTabs(tabs);

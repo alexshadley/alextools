@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { describeActions, executeActionTool } from './fetch-actions.js';
 import { describeDrafts, executeDraftTool } from './fetch-drafts.js';
 import { executeFactTool, factsPrompt, listFacts } from './fetch-facts.js';
 import { EMAIL, setup } from './fetch-harness.test.js';
@@ -444,4 +445,97 @@ test('chats are in progress until marked done and reopen on a new message', asyn
   assert.equal((await app.call('/fetch/api/chats/missing', {
     method: 'PATCH', body: JSON.stringify({ progress: 'done' }),
   })).status, 404);
+});
+
+function fakeBrowserBinding({ clickError } = {}) {
+  const calls = [];
+  const stub = {
+    async proposeClick(args) {
+      calls.push(['propose', args]);
+      if (args.ref === 'e0') return { error: 'e0 is not in the latest snapshot of tab 3.' };
+      return {
+        proposal: {
+          tabId: 3, url: 'https://chat.example.com/sam', title: 'Sam – Chat', loaderId: 'L1', backendNodeId: 52,
+          target: 'button "Send"', screenshot: 'data:image/jpeg;base64,SU1H',
+          highlight: { x: 0.5, y: 0.9, width: 0.1, height: 0.05 },
+        },
+      };
+    },
+    async performClick(action) {
+      calls.push(['perform', action]);
+      return clickError ? { error: clickError } : { result: { url: action.url } };
+    },
+  };
+  return { calls, binding: { idFromName: (name) => name, get: () => stub } };
+}
+
+async function propose(app, chat, args, callId = 'call-1') {
+  return JSON.parse(await executeActionTool(
+    app.env, { chatId: chat.id, runId: 'run-1', callId, email: EMAIL }, JSON.stringify(args),
+  ));
+}
+
+test('proposed browser actions are saved with a screenshot and shown with the chat, never clicked', async (t) => {
+  const app = setup(t);
+  const browser = fakeBrowserBinding();
+  app.env.FETCH_BROWSER = browser.binding;
+  const chat = await app.create();
+  const args = { tab: 3, ref: 'e52', description: 'Send “See you at 7” to Sam' };
+  const result = await propose(app, chat, args);
+  assert.equal(result.action.status, 'proposed');
+  assert.match(result.note, /Nothing was clicked/);
+  assert.equal(JSON.stringify(result).includes('SU1H'), false);
+  assert.equal((await propose(app, chat, args)).action.id, result.action.id);
+  assert.deepEqual(browser.calls.map(([kind]) => kind), ['propose']);
+
+  const [listed] = (await app.get(chat)).actions;
+  assert.equal(listed.target, 'button "Send"');
+  assert.equal(listed.hasScreenshot, true);
+  assert.equal(listed.screenshot, undefined);
+  assert.deepEqual(listed.highlight, { x: 0.5, y: 0.9, width: 0.1, height: 0.05 });
+  assert.match(describeActions([listed]), /Send “See you at 7” to Sam .*waiting for the user’s approval/);
+
+  const image = await app.call(`/fetch/api/chats/${chat.id}/actions/${listed.id}/screenshot`);
+  assert.equal(image.headers.get('content-type'), 'image/jpeg');
+  assert.equal(new TextDecoder().decode(await image.arrayBuffer()), 'IMG');
+
+  assert.match((await propose(app, chat, { ref: 'e0', description: 'x' }, 'call-2')).error, /latest snapshot/);
+  assert.match((await propose(app, chat, { ref: 'e52' }, 'call-3')).error, /Describe/);
+});
+
+test('users approve a proposed action, which clicks it once, or dismiss it', async (t) => {
+  const app = setup(t);
+  const browser = fakeBrowserBinding();
+  app.env.FETCH_BROWSER = browser.binding;
+  const chat = await app.create();
+  const { action } = await propose(app, chat, { ref: 'e52', description: 'Send it' });
+  const url = `/fetch/api/chats/${chat.id}/actions/${action.id}`;
+
+  const approved = await app.call(`${url}/approve`, { method: 'POST' });
+  assert.equal(approved.status, 200);
+  assert.equal((await approved.json()).action.status, 'done');
+  assert.deepEqual(browser.calls.at(-1), ['perform', { tabId: 3, url: 'https://chat.example.com/sam', loaderId: 'L1', backendNodeId: 52 }]);
+  assert.equal((await app.call(`${url}/approve`, { method: 'POST' })).status, 409);
+  assert.equal((await app.call(url, { method: 'DELETE' })).status, 409);
+  assert.equal(browser.calls.filter(([kind]) => kind === 'perform').length, 1);
+
+  const second = (await propose(app, chat, { ref: 'e52', description: 'Save settings' }, 'call-2')).action;
+  assert.equal((await app.call(`/fetch/api/chats/${chat.id}/actions/${second.id}`, { method: 'DELETE' })).status, 200);
+  assert.deepEqual((await app.get(chat)).actions.map((item) => item.id), [action.id]);
+
+  const other = await app.create();
+  assert.equal((await app.call(`/fetch/api/chats/${other.id}/actions/${action.id}/approve`, { method: 'POST' })).status, 404);
+});
+
+test('a failed approval leaves the action proposed with the reason', async (t) => {
+  const app = setup(t);
+  app.env.FETCH_BROWSER = fakeBrowserBinding({ clickError: 'The page changed since Fetch proposed this.' }).binding;
+  const chat = await app.create();
+  const { action } = await propose(app, chat, { ref: 'e52', description: 'Send it' });
+  const response = await app.call(`/fetch/api/chats/${chat.id}/actions/${action.id}/approve`, { method: 'POST' });
+  assert.equal(response.status, 502);
+  const body = await response.json();
+  assert.match(body.error, /page changed/);
+  assert.equal(body.action.status, 'proposed');
+  assert.match(body.action.error, /page changed/);
 });

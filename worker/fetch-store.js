@@ -1,3 +1,4 @@
+import { listActions } from './fetch-actions.js';
 import { listDrafts } from './fetch-drafts.js';
 import { DEFAULT_MODEL } from './fetch-models.js';
 
@@ -32,7 +33,10 @@ export async function findChat(env, id, email) {
     'SELECT * FROM chats WHERE id = ? AND user_email = ?',
   ).bind(id, email).first();
   const chat = chatFromRow(row);
-  if (chat) chat.drafts = await listDrafts(env, id);
+  if (chat) {
+    chat.drafts = await listDrafts(env, id);
+    chat.actions = await listActions(env, id);
+  }
   return chat;
 }
 
