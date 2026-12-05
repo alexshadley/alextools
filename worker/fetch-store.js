@@ -1,4 +1,5 @@
 import { listDrafts } from './fetch-drafts.js';
+import { DEFAULT_MODEL } from './fetch-models.js';
 
 function parseTurns(value) {
   try {
@@ -17,7 +18,9 @@ export function chatFromRow(row, includeTurns = true) {
     ...(includeTurns ? { turns: parseTurns(row.turns) } : {}),
     status: row.status,
     statusDetail: row.status_detail,
+    progress: row.progress ?? 'in_progress',
     scheduledJobId: row.scheduled_job_id ?? null,
+    model: row.model ?? DEFAULT_MODEL,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

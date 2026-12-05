@@ -10,6 +10,10 @@ Use Node 22.12+ and pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm de
 
 Fetch stores one JSON array of conversation turns per chat in Cloudflare D1. Each message starts an independent Cloudflare Workflow instance. Model and Gmail tool calls are durable steps, streamed assistant updates are written directly to D1, and the UI can reconnect after a refresh or when switching chats. Runs are not tied to the browser or the original HTTP request. Gmail tools can search, read, and create drafts, but cannot send email. Inference uses DeepInfra's `deepseek-ai/DeepSeek-V4.1-Flash` model.
 
+### Web tools
+
+Fetch can search the web and read pages. `web_search` calls Cloudflare's Web Search API through the Worker's `AI` binding (`env.AI.websearch`), which routes each search through the account's `default` AI Gateway to Linkup (chosen over Cloudflare's default, Ceramic, for result quality). Searches are billed to AI Gateway credits at the search provider's list price, or to a provider key stored on that gateway under **Provider Keys**, so the gateway needs one or the other. `web_fetch` renders a page with Browser Run (formerly Browser Rendering) through the `BROWSER` binding's `markdown` quick action and returns the Markdown in 20,000-character windows. Browser Run bills browser time; Workers Paid includes 10 hours a month. Both bindings are set to `remote: true` in `wrangler.json`, so `pnpm dev` uses the real services and requires `wrangler login`. The system prompt tells the agent to treat web content as untrusted and not to put private information into URLs or queries.
+
 ### Scheduled jobs
 
 A scheduled job stores startup instructions, a five-field cron expression, and an IANA time zone in D1. A Cron Trigger (`*/10 * * * *`, defined in `wrangler.json` and applied by OpenTofu) calls the Worker's `scheduled()` handler, which starts a normal chat for every job whose `next_run_at` is at or before the tick. Each occurrence is claimed by advancing `next_run_at` with a compare-and-set, and `scheduled_job_runs` has a `(job_id, scheduled_for)` primary key, so an occurrence starts at most one chat. Fetch can create jobs with its `schedule_job_create` tool. Jobs can be edited, run immediately, soft-deleted, and restored under **Scheduled jobs** in the sidebar. To trigger the handler locally, run `pnpm exec wrangler dev --test-scheduled` and request `/__scheduled?cron=*/10+*+*+*+*`.
@@ -17,14 +21,7 @@ A scheduled job stores startup instructions, a five-field cron expression, and a
 ### Local setup
 
 1. Copy `.dev.vars.example` to `.dev.vars`. Fill in the Google OAuth client values, `DEEPINFRA_API_KEY`, and allowed email, and generate a random `SESSION_SECRET` (for example, with `openssl rand -hex 32`). The Google OAuth client must allow `http://localhost:8787/fetch/callback` as a redirect URI. Orca copies ignored `.env.local` and `.dev.vars` files into new worktrees through `.worktreeinclude`.
-2. Apply the checked-in migrations to Wrangler's local SQLite database:
-
-   ```sh
-   pnpm db:migrate:local
-   ```
-
-   Local D1 state persists under `.wrangler/state`. Re-run this command whenever a new migration is added. Wrangler uses this local database by default during `pnpm dev`; the production database ID in `wrangler.json` is used only by remote commands and OpenTofu.
-3. Run `pnpm dev`. Wrangler emulates both Workflows and D1 locally, so real DeepInfra/Gmail agent runs work without Modal, a public callback, or a tunnel. After deployment, use `pnpm exec wrangler workflows instances describe fetch-agent latest` to inspect the latest deployed run.
+2. Run `pnpm dev`. It first applies any pending checked-in migrations to Wrangler's local SQLite database (`pnpm db:migrate:local`), then starts Wrangler. Local D1 state persists under `.wrangler/state`. Wrangler uses this local database by default during `pnpm dev`; the production database ID in `wrangler.json` is used only by remote commands and OpenTofu. Wrangler emulates both Workflows and D1 locally, so real DeepInfra/Gmail agent runs work without Modal, a public callback, or a tunnel. After deployment, use `pnpm exec wrangler workflows instances describe fetch-agent latest` to inspect the latest deployed run.
 
 ### Production setup
 

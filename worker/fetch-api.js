@@ -8,7 +8,9 @@ import {
 import { handleBrowserApi } from './fetch-browser.js';
 import { handleJobsApi } from './fetch-jobs.js';
 import { handleMcpApi } from './fetch-mcp.js';
+import { DEFAULT_MODEL, isModel, publicModels } from './fetch-models.js';
 import { applyRunEvent, chatFromRow, findChat, startWorkflow } from './fetch-store.js';
+import { placeholderTitle, titleChat } from './fetch-titles.js';
 import { GmailToolError, sendEmail } from './gmail.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -16,11 +18,6 @@ const textEncoder = new TextEncoder();
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
-}
-
-function titleFor(message) {
-  const title = message.replace(/\s+/g, ' ').trim();
-  return title.length > 56 ? `${title.slice(0, 55)}…` : title;
 }
 
 async function startAgent(request, env, chat, email, auth) {
@@ -51,19 +48,27 @@ async function startAgent(request, env, chat, email, auth) {
     refreshToken: auth.session.refreshToken,
   });
 
+  // The model can be chosen until the chat's first message and is fixed after that.
+  let model = chat.model;
+  if (body.model !== undefined && body.model !== chat.model) {
+    if (!isModel(body.model)) return json({ error: 'Choose a supported model.' }, 400);
+    if (chat.turns.length) return json({ error: 'A chat’s model can’t change after it starts.' }, 409);
+    model = body.model;
+  }
+
   const now = new Date().toISOString();
   const runId = crypto.randomUUID();
   const turns = [...chat.turns,
     { id: crypto.randomUUID(), role: 'user', content, createdAt: now },
     { id: runId, role: 'assistant', content: '', createdAt: now },
   ];
-  const title = chat.title === 'New chat' ? titleFor(content) : chat.title;
+  const title = chat.title === 'New chat' ? placeholderTitle(content) : chat.title;
   const result = await env.DB.prepare(`
     UPDATE chats
-    SET title = ?, turns = ?, status = 'running', status_detail = 'Starting agent…',
+    SET title = ?, model = ?, turns = ?, status = 'running', status_detail = 'Starting agent…', progress = 'in_progress',
         active_run_id = ?, active_oauth_token = ?, version = version + 1, updated_at = ?
     WHERE id = ? AND user_email = ? AND status = 'idle'
-  `).bind(title, JSON.stringify(turns), runId, encryptedOauth, now, chat.id, email).run();
+  `).bind(title, model, JSON.stringify(turns), runId, encryptedOauth, now, chat.id, email).run();
   if (!result.meta.changes) return json({ error: 'This chat is already working.' }, 409);
 
   const timeZone = isValidTimeZone(body.timeZone) ? body.timeZone : 'UTC';
@@ -72,6 +77,24 @@ async function startAgent(request, env, chat, email, auth) {
   }
 
   return json({ chat: await findChat(env, chat.id, email) }, 202);
+}
+
+/** Marks a chat in progress or done without reordering the chat list. */
+async function updateChat(request, env, chatId, email) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Invalid JSON' }, 400);
+  }
+  if (!['in_progress', 'done'].includes(body?.progress)) {
+    return json({ error: 'Progress must be in_progress or done.' }, 400);
+  }
+  const result = await env.DB.prepare(`
+    UPDATE chats SET progress = ?, version = version + 1 WHERE id = ? AND user_email = ?
+  `).bind(body.progress, chatId, email).run();
+  if (!result.meta.changes) return json({ error: 'Chat not found' }, 404);
+  return json({ chat: await findChat(env, chatId, email) });
 }
 
 async function stopAgent(env, chatId, email) {
@@ -273,21 +296,34 @@ export async function handleFetchApi(request, env, path, auth) {
     return handleMcpApi(request, env, path, email);
   }
 
+  if (path === '/fetch/api/models') {
+    if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+    return json({ models: publicModels(), default: DEFAULT_MODEL });
+  }
+
   if (path === '/fetch/api/chats') {
     if (request.method === 'GET') {
       const { results } = await env.DB.prepare(`
-        SELECT id, title, status, status_detail, scheduled_job_id, version, created_at, updated_at
+        SELECT id, title, model, status, status_detail, progress, scheduled_job_id, version, created_at, updated_at
         FROM chats WHERE user_email = ? ORDER BY updated_at DESC
       `).bind(email).all();
       return json({ chats: results.map((row) => chatFromRow(row, false)) });
     }
     if (request.method === 'POST') {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        // A body is optional; without one the chat uses the default model.
+      }
+      const model = body?.model ?? DEFAULT_MODEL;
+      if (!isModel(model)) return json({ error: 'Choose a supported model.' }, 400);
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       await env.DB.prepare(`
-        INSERT INTO chats (id, user_email, title, turns, created_at, updated_at)
-        VALUES (?, ?, 'New chat', '[]', ?, ?)
-      `).bind(id, email, now, now).run();
+        INSERT INTO chats (id, user_email, title, model, turns, created_at, updated_at)
+        VALUES (?, ?, 'New chat', ?, '[]', ?, ?)
+      `).bind(id, email, model, now, now).run();
       return json({ chat: await findChat(env, id, email) }, 201);
     }
     return json({ error: 'Method not allowed' }, 405);
@@ -324,8 +360,22 @@ export async function handleFetchApi(request, env, path, auth) {
     return stopAgent(env, stop[1], email);
   }
 
+  const title = /^\/fetch\/api\/chats\/([^/]+)\/title$/.exec(path);
+  if (title) {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+    if (!env.DEEPINFRA_API_KEY) return json({ error: 'The model service is not configured.' }, 503);
+    try {
+      const result = await titleChat(env, title[1], email);
+      return result === null ? json({ error: 'Chat not found' }, 404) : json({ title: result });
+    } catch (error) {
+      console.warn('Could not title chat:', error);
+      return json({ error: 'Could not title this chat.' }, 502);
+    }
+  }
+
   const detail = /^\/fetch\/api\/chats\/([^/]+)$/.exec(path);
   if (detail) {
+    if (request.method === 'PATCH') return updateChat(request, env, detail[1], email);
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
     const chat = await findChat(env, detail[1], email);
     return chat ? json({ chat }) : json({ error: 'Chat not found' }, 404);

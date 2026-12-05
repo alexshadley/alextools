@@ -10,6 +10,7 @@ export type Step =
 type ToolStep = Extract<Step, { kind: 'tool' }>;
 type Json = Record<string, unknown>;
 type EmailSummary = { id?: string; from?: string; subject?: string; date?: string; snippet?: string };
+type SearchResult = { title?: string; url?: string; description?: string };
 
 function parseJson(value: string | undefined): unknown {
   try {
@@ -113,6 +114,46 @@ function FactIcon() {
     <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Facts">
       <path d="M4 2.5h8v11l-4-2.75-4 2.75z" strokeLinejoin="round" />
     </svg>
+  );
+}
+
+function GlobeIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-label="Web">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M1.75 8h12.5M8 1.75c1.75 1.9 2.6 3.95 2.6 6.25S9.75 12.35 8 14.25C6.25 12.35 5.4 10.3 5.4 8S6.25 3.65 8 1.75z" />
+    </svg>
+  );
+}
+
+function hostname(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+/** Links only to web pages, never to javascript: or other schemes a tool result might carry. */
+function webHref(url: string | undefined) {
+  return url && /^https?:\/\//i.test(url) ? url : undefined;
+}
+
+function SearchResults({ results, truncated }: { results: SearchResult[]; truncated: boolean }) {
+  if (!results.length) return <p className="px-4 py-3 text-sm italic" style={serif}>{truncated ? 'Results were too long to show.' : 'No results.'}</p>;
+  return (
+    <ul className="divide-y divide-[#121212]/15">
+      {results.map((result, index) => (
+        <li key={result.url ?? index} className="px-4 py-2.5">
+          <div className="truncate text-[11px] font-light tracking-wide" style={mono}>{hostname(result.url ?? '')}</div>
+          <a href={webHref(result.url)} target="_blank" rel="noreferrer" className="block truncate text-[0.95rem] font-semibold underline-offset-2 hover:underline" style={serif}>
+            {result.title || result.url}
+          </a>
+          {result.description && <div className="line-clamp-2 text-sm text-[#121212]/70" style={serif}>{result.description}</div>}
+        </li>
+      ))}
+      {truncated && <li className="px-4 py-2 text-[11px] font-light tracking-wide" style={mono}>More results were cut off.</li>}
+    </ul>
   );
 }
 
@@ -279,6 +320,36 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         </> : undefined,
       };
     }
+    case 'web_search': {
+      const results = (parsed ? (Array.isArray(result.results) ? result.results : []) : salvageObjects(raw, 'results')) as SearchResult[];
+      return {
+        icon: <GlobeIcon />,
+        title: done ? 'Searched the web' : 'Searching the web',
+        primary: <code className="bg-[#f4d06f]/40 px-1.5 py-0.5 text-[0.8rem]" style={mono}>{str(args.query)}</code>,
+        meta: step.status === 'done' ? `${results.length}${parsed ? '' : '+'} ${results.length === 1 ? 'result' : 'results'}` : undefined,
+        details: step.status === 'done' ? <SearchResults results={results} truncated={!parsed} /> : undefined,
+      };
+    }
+    case 'web_fetch': {
+      const field = (key: string) => parsed ? str(result[key]) : salvageString(raw, key);
+      const url = field('url') || str(args.url);
+      const title = field('title');
+      const content = parsed ? str(result.content) : salvageString(raw, 'content', true);
+      const start = typeof args.start === 'number' && args.start > 0 ? args.start : 0;
+      return {
+        icon: <GlobeIcon />,
+        title: done ? 'Read web page' : 'Reading web page',
+        primary: title ? <span className="font-semibold" style={serif}>{title}</span>
+          : <span className="text-[0.8rem] font-light" style={mono}>{url}</span>,
+        meta: [hostname(url), start ? `from character ${start.toLocaleString()}` : ''].filter(Boolean).join(' · '),
+        details: step.status === 'done' ? <>
+          <div className="space-y-1 border-b border-[#121212]/15 px-4 py-2.5">
+            <Field label="URL"><a href={webHref(url)} target="_blank" rel="noreferrer" className="underline underline-offset-2">{url}</a></Field>
+          </div>
+          <EmailBody truncated={!parsed || typeof result.next_start === 'number'}>{content || '(empty page)'}</EmailBody>
+        </> : undefined,
+      };
+    }
     case 'create_email_draft':
     case 'update_email_draft': {
       const creating = step.name === 'create_email_draft';
@@ -291,6 +362,16 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         primary: <span className="font-semibold" style={serif}>{str(draft.subject) || (creating ? '(no subject)' : 'Draft')}</span>,
         meta: [str(draft.to) && `To ${str(draft.to)}`, changed.length ? `Changed ${changed.join(', ')}` : ''].filter(Boolean).join(' · ') || undefined,
         details: <DraftDetails draft={draft} />,
+      };
+    }
+    case 'send_email_to_self': {
+      const to = str(result.to);
+      return {
+        icon: <GmailIcon />,
+        title: done ? 'Emailed you' : 'Emailing you',
+        primary: <span className="font-semibold" style={serif}>{str(args.subject) || '(no subject)'}</span>,
+        meta: to ? `To ${to}` : undefined,
+        details: <DraftDetails draft={{ to: to || 'You', subject: args.subject, body: args.body }} />,
       };
     }
     case 'facts_record':
