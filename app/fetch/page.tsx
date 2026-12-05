@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Draft, DraftsPane } from './drafts';
-import Jobs, { type Job } from './jobs';
+import Jobs, { type Job, when } from './jobs';
 import Markdown from './markdown';
 import ModelPicker, { type Model } from './model-picker';
 import Settings from './settings';
@@ -42,16 +42,16 @@ const MODEL_KEY = 'fetch:model';
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap';
 
-/** A sidebar section label on a heavy rule, with space above to set it apart from the chat rows. */
+/** A sidebar section label on a tinted band that sticks while its rows scroll, with a count chip. */
 function SectionHeading({ label, count, open, onToggle }: { label: string; count: number; open?: boolean; onToggle?: () => void }) {
-  const className = 'flex w-full items-center gap-2 border-b-2 border-[#121212] px-5 pt-6 pb-1.5 text-left text-[10px] font-medium tracking-[0.14em] text-[#121212]/60 uppercase';
+  const className = 'sticky top-0 z-10 flex w-full items-center gap-2 border-b border-[#121212] bg-[#efe3da] px-5 py-2 text-left text-[11px] font-medium tracking-[0.14em] text-[#121212] uppercase';
   const content = <>
     {onToggle && <svg aria-hidden="true" viewBox="0 0 8 8" className={`size-2 shrink-0 fill-current transition-transform ${open ? 'rotate-90' : ''}`}><path d="M2 0.5 7 4 2 7.5Z" /></svg>}
     <span>{label}</span>
-    <span className="ml-auto">{String(count).padStart(2, '0')}</span>
+    <span className="ml-auto min-w-6 bg-[#121212] px-1.5 text-center text-[10px] leading-[1.15rem] tracking-normal text-[#fff7f4]">{count}</span>
   </>;
   return onToggle
-    ? <button onClick={onToggle} aria-expanded={open} className={`${className} hover:text-[#121212]`} style={mono}>{content}</button>
+    ? <button onClick={onToggle} aria-expanded={open} className={`${className} hover:bg-[#e8d9ce]`} style={mono}>{content}</button>
     : <h2 className={className} style={mono}>{content}</h2>;
 }
 
@@ -62,7 +62,7 @@ export default function Fetch() {
   const [activeId, setActiveId] = useState<string | null>(() => new URLSearchParams(location.search).get('chat'));
   const [jobId, setJobId] = useState<string | null>(() => new URLSearchParams(location.search).get('job'));
   const [showJobs, setShowJobs] = useState(() => new URLSearchParams(location.search).get('view') === 'jobs');
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobs, setJobs] = useState<Job[] | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   // The model for chats that haven't started yet; remembered as the next chat's default.
   const [newModel, setNewModel] = useState(() => localStorage.getItem(MODEL_KEY) ?? '');
@@ -76,6 +76,7 @@ export default function Fetch() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   // The MCP OAuth callback returns to ?view=connections; older links use ?view=facts.
   const [settingsOpen, setSettingsOpen] = useState(() => ['settings', 'facts', 'connections'].includes(new URLSearchParams(location.search).get('view') ?? ''));
   const [settingsSection, setSettingsSection] = useState<'connections' | undefined>(() => new URLSearchParams(location.search).get('view') === 'connections' ? 'connections' : undefined);
@@ -104,12 +105,12 @@ export default function Fetch() {
     }
   }, []);
 
-  const openChat = useCallback((id: string | null) => {
+  const openChat = useCallback((id: string | null, keepSidebar = false) => {
     activeIdRef.current = id;
     setActiveId(id);
     setShowJobs(false);
     setError('');
-    setSidebarOpen(false);
+    if (!keepSidebar) setSidebarOpen(false);
     setDraftsOpen(false);
     const url = new URL(location.href);
     if (id) url.searchParams.set('chat', id);
@@ -119,10 +120,10 @@ export default function Fetch() {
     history.replaceState(null, '', url);
   }, []);
 
-  const openJobs = useCallback((id: string | null) => {
+  const openJobs = useCallback((id: string | null, keepSidebar = false) => {
     setShowJobs(true);
     setJobId(id);
-    setSidebarOpen(false);
+    if (!keepSidebar) setSidebarOpen(false);
     const url = new URL(location.href);
     url.searchParams.set('view', 'jobs');
     if (id) url.searchParams.set('job', id);
@@ -328,7 +329,7 @@ export default function Fetch() {
   };
 
   const visibleChat = activeChat?.id === activeId ? activeChat : null;
-  const jobTitle = (id: string | null | undefined) => jobs.find((job) => job.id === id)?.title;
+  const jobTitle = (id: string | null | undefined) => jobs?.find((job) => job.id === id)?.title;
   const running = visibleChat?.status === 'running';
   // A chat's model can be picked until its first message; a chat still loading shows neither.
   const pickingModel = !activeId || visibleChat?.turns.length === 0;
@@ -360,6 +361,21 @@ export default function Fetch() {
           </button>
         )}
       </div>
+    );
+  };
+  const runningJobs = (jobs ?? []).filter((job) => !job.deletedAt);
+  const archivedJobs = (jobs ?? []).filter((job) => job.deletedAt);
+  const jobRow = (job: Job) => {
+    const archived = Boolean(job.deletedAt);
+    const active = showJobs && jobId === job.id;
+    return (
+      <button key={job.id} onClick={() => openJobs(job.id)} title={job.title} className={`flex w-full items-center gap-2 border-b border-[#121212] px-5 py-2.5 text-left ${active ? 'bg-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'} ${archived && !active ? 'text-[#121212]/55' : ''}`}>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[1.05rem] leading-tight" style={serif}>{job.title}</span>
+          <span className="mt-0.5 block truncate text-[11px] font-light tracking-wide" style={mono}>{archived ? `Archived ${when(job.deletedAt)}` : `${job.cron} · next ${when(job.nextRunAt)}`}</span>
+        </span>
+        {job.runs.some((run) => run.status === 'running') && <Spinner />}
+      </button>
     );
   };
   const gmailError = typeof gmail?.error === 'object' ? gmail.error.message : gmail?.error;
@@ -418,12 +434,33 @@ export default function Fetch() {
         <div className="border-b border-[#121212] px-5 py-4">
           <a href="/fetch" className="text-3xl font-semibold tracking-tight" style={serif}>Fetch</a>
         </div>
+        <div role="tablist" aria-label="Sidebar" className="grid grid-cols-2 border-b border-[#121212] text-xs font-medium tracking-[0.08em] uppercase" style={mono}>
+          {([['Chats', false], ['Automations', true]] as const).map(([label, jobsTab]) => {
+            const selected = showJobs === jobsTab;
+            return (
+              <button key={label} role="tab" aria-selected={selected} onClick={() => { if (!selected) { if (jobsTab) openJobs(null, true); else openChat(activeId, true); } }} className={`py-2.5 ${jobsTab ? 'border-l border-[#121212]' : ''} ${selected ? 'bg-[#121212] text-[#f4d06f]' : 'text-[#121212]/60 hover:bg-[#f4d06f]/25 hover:text-[#121212]'}`}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="border-b border-[#121212] px-5 py-3">
-          <button onClick={() => void newChat()} className={`${button('primary', 'lg')} w-full justify-between text-sm`} style={mono}>
-            New chat <span aria-hidden="true">+</span>
+          <button onClick={() => showJobs ? openJobs('new') : void newChat()} className={`${button('primary', 'lg')} w-full justify-between text-sm`} style={mono}>
+            {showJobs ? 'New automation' : 'New chat'} <span aria-hidden="true">+</span>
           </button>
         </div>
-        <nav className="flex-1 overflow-y-auto" aria-label="Chats">
+        {showJobs ? (
+          <nav className="flex-1 overflow-y-auto" aria-label="Automations">
+            {jobs === null ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading automations…</div>
+              : <>
+                <SectionHeading label="Running" count={runningJobs.length} />
+                {runningJobs.length === 0 && <p className="border-b border-[#121212] px-5 py-3 text-base" style={serif}>Nothing running.</p>}
+                {runningJobs.map(jobRow)}
+                <SectionHeading label="Archived" count={archivedJobs.length} open={archivedOpen} onToggle={() => setArchivedOpen((open) => !open)} />
+                {archivedOpen && archivedJobs.map(jobRow)}
+              </>}
+          </nav>
+        ) : <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
             : chats.length === 0 ? <p className="px-5 py-4 text-base" style={serif}>No chats yet. Start something new.</p>
               : <>
@@ -433,10 +470,7 @@ export default function Fetch() {
                 <SectionHeading label="Done" count={doneChats.length} open={doneOpen} onToggle={() => setDoneOpen((open) => !open)} />
                 {doneOpen && doneChats.map(chatRow)}
               </>}
-        </nav>
-        <button onClick={() => openJobs(null)} className={`border-t border-[#121212] px-5 py-2.5 text-left text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
-          Scheduled jobs
-        </button>
+        </nav>}
         <div className="border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
           {gmailError && <a href="/fetch/login" className="block border-b border-[#121212] bg-[#f8e6ea] px-5 py-2 font-medium text-[#e20a39] underline">Gmail disconnected · Reconnect →</a>}
           <div className="flex items-center gap-2 px-5 py-2.5">
@@ -449,11 +483,11 @@ export default function Fetch() {
       <main className="flex min-w-0 flex-1 flex-col">
         {showJobs ? <>
           <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
-            <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
-            <h1 className="text-3xl leading-tight font-semibold md:text-4xl" style={serif}>Scheduled jobs</h1>
+            <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All automations</button>
+            <h1 className="text-3xl leading-tight font-semibold md:text-4xl" style={serif}>Automations</h1>
             <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
               <span className="font-light">Checked every 10 minutes · each run starts a new chat</span>
-              <button onClick={() => openJobs('new')} className={`ml-auto ${button('primary')}`}>New job +</button>
+              <button onClick={() => openJobs('new')} className={`ml-auto ${button('primary')}`}>New automation +</button>
             </div>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -465,7 +499,7 @@ export default function Fetch() {
           <h1 className="line-clamp-2 text-3xl leading-tight font-semibold md:text-4xl" style={serif}>{visibleChat?.title || 'New chat'}</h1>
           <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
             {visibleChat?.scheduledJobId
-              ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From scheduled job <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open job'}</span> →</button>
+              ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From automation <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open automation'}</span> →</button>
               : <span className="font-light">{chatModelName ? `${chatModelName} · ` : ''}Gmail</span>}
             {running && <span className="ml-auto flex items-center gap-2 bg-[#f4d06f] px-3 py-1"><Spinner /><span className="hidden sm:inline">{visibleChat.statusDetail || 'Working…'}</span></span>}
             {drafts.length > 0 && <button onClick={() => setDraftsOpen(true)} className={`${running ? '' : 'ml-auto '}${button('dark')} xl:hidden`}>{unsentDrafts ? `${unsentDrafts} ${unsentDrafts === 1 ? 'draft' : 'drafts'}` : 'Drafts'} →</button>}
@@ -492,7 +526,7 @@ export default function Fetch() {
                 return (
                 <article key={turn.id} className={turn.role === 'user' ? 'ml-auto max-w-[85%]' : 'max-w-[85%]'}>
                   {turn.role === 'user' ? <>
-                    <div className="mb-1 text-right text-[11px] font-medium tracking-wide" style={mono}>{turn.scheduledJobId ? 'Schedule' : 'You'}</div>
+                    <div className="mb-1 text-right text-[11px] font-medium tracking-wide" style={mono}>{turn.scheduledJobId ? 'Automation' : 'You'}</div>
                     <p className="whitespace-pre-wrap border border-[#121212] bg-[#f4d06f]/30 px-4 py-3 text-[1.05rem] leading-relaxed" style={serif}>{turn.content}</p>
                   </> : <>
                     <div className="mb-1 text-[11px] font-medium tracking-wide" style={mono}>Fetch</div>

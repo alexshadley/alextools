@@ -342,7 +342,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
       const nextRuns = Array.isArray(job.nextRuns) ? job.nextRuns.map(str) : [];
       return {
         icon: <ClockIcon />,
-        title: done ? 'Scheduled job' : 'Scheduling job',
+        title: done ? 'Created automation' : 'Creating automation',
         primary: <span className="font-semibold" style={serif}>{str(args.title)}</span>,
         meta: [str(args.cron), str(job.timezone) || str(args.timezone)].filter(Boolean).join(' · '),
         details: <>

@@ -150,8 +150,8 @@ export async function spawnJobChat(env, job, scheduledFor) {
   ).bind(job.user_email).first();
   const assistant = { id: runId, role: 'assistant', content: '', createdAt: now };
   if (!credential) {
-    assistant.content = 'I couldn’t run this scheduled job.';
-    assistant.error = 'Google authorization is missing. Reconnect Gmail, then save the job again.';
+    assistant.content = 'I couldn’t run this automation.';
+    assistant.error = 'Google authorization is missing. Reconnect Gmail, then save the automation again.';
   }
   const turns = [
     { id: crypto.randomUUID(), role: 'user', content: job.instructions, createdAt: now, scheduledJobId: job.id, scheduledFor },
@@ -163,7 +163,7 @@ export async function spawnJobChat(env, job, scheduledFor) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     chatId, job.user_email, job.title, JSON.stringify(turns),
-    credential ? 'running' : 'idle', credential ? 'Starting scheduled job…' : null,
+    credential ? 'running' : 'idle', credential ? 'Starting automation…' : null,
     credential ? runId : null, credential?.oauth_token ?? null, job.id, now, now,
   ).run();
   if (credential) await startWorkflow(env, chatId, runId, turns, { timeZone: job.timezone, now });
@@ -256,7 +256,7 @@ export async function handleJobsApi(request, env, path, auth) {
     if (!match) return json({ error: 'Not found' }, 404);
     const [, id, action] = match;
     const row = await findJobRow(env, id, email);
-    if (!row) return json({ error: 'Scheduled job not found' }, 404);
+    if (!row) return json({ error: 'Automation not found' }, 404);
     const now = new Date().toISOString();
 
     if (!action && request.method === 'GET') return json({ job: await findJob(env, id, email) });
@@ -313,11 +313,11 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_create',
-      description: 'Create a scheduled job. At each scheduled time Fetch starts a new chat whose first message is the instructions and runs it with the same tools. Jobs are checked every 10 minutes, so runs start within about 10 minutes of the scheduled time and run at most once per check. The user can edit or delete jobs under Scheduled jobs in the sidebar.',
+      description: 'Create an automation: a scheduled task. At each scheduled time Fetch starts a new chat whose first message is the instructions and runs it with the same tools. Automations are checked every 10 minutes, so runs start within about 10 minutes of the scheduled time and run at most once per check. The user can edit or archive automations under the Automations tab in the sidebar.',
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'A short name for the job, under 60 characters.' },
+          title: { type: 'string', description: 'A short name for the automation, under 60 characters.' },
           instructions: {
             type: 'string',
             description: 'Self-contained startup instructions for each run, written as the user would ask them. Each run starts with no memory of this chat.',
@@ -389,11 +389,11 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
         timezone: fields.timezone,
         nextRuns: upcomingRuns(fields.cron, fields.timezone, Date.now(), 3).map((ms) => describeTime(ms, fields.timezone)),
       },
-      note: 'Runs start within about 10 minutes of each scheduled time. The user can edit or delete this job under Scheduled jobs in the sidebar.',
+      note: 'Runs start within about 10 minutes of each scheduled time. The user can edit or archive this automation under the Automations tab in the sidebar.',
     });
   } catch (error) {
     if (error instanceof JobInputError) return JSON.stringify({ error: error.message });
     console.error('Schedule tool failed:', error);
-    return JSON.stringify({ error: 'Could not create the scheduled job. Please try again.' });
+    return JSON.stringify({ error: 'Could not create the automation. Please try again.' });
   }
 }
