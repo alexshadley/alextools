@@ -17,14 +17,7 @@ A scheduled job stores startup instructions, a five-field cron expression, and a
 ### Local setup
 
 1. Copy `.dev.vars.example` to `.dev.vars`. Fill in the Google OAuth client values, `DEEPINFRA_API_KEY`, and allowed email, and generate a random `SESSION_SECRET` (for example, with `openssl rand -hex 32`). The Google OAuth client must allow `http://localhost:8787/fetch/callback` as a redirect URI. Orca copies ignored `.env.local` and `.dev.vars` files into new worktrees through `.worktreeinclude`.
-2. Apply the checked-in migrations to Wrangler's local SQLite database:
-
-   ```sh
-   pnpm db:migrate:local
-   ```
-
-   Local D1 state persists under `.wrangler/state`. Re-run this command whenever a new migration is added. Wrangler uses this local database by default during `pnpm dev`; the production database ID in `wrangler.json` is used only by remote commands and OpenTofu.
-3. Run `pnpm dev`. Wrangler emulates both Workflows and D1 locally, so real DeepInfra/Gmail agent runs work without Modal, a public callback, or a tunnel. After deployment, use `pnpm exec wrangler workflows instances describe fetch-agent latest` to inspect the latest deployed run.
+2. Run `pnpm dev`. It first applies any pending checked-in migrations to Wrangler's local SQLite database (`pnpm db:migrate:local`), then starts Wrangler. Local D1 state persists under `.wrangler/state`. Wrangler uses this local database by default during `pnpm dev`; the production database ID in `wrangler.json` is used only by remote commands and OpenTofu. Wrangler emulates both Workflows and D1 locally, so real DeepInfra/Gmail agent runs work without Modal, a public callback, or a tunnel. After deployment, use `pnpm exec wrangler workflows instances describe fetch-agent latest` to inspect the latest deployed run.
 
 ### Production setup
 

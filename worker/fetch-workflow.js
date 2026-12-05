@@ -4,12 +4,12 @@ import {
   describeDrafts, DRAFT_TOOL_STATUSES, DRAFT_TOOLS, executeDraftTool, listDrafts,
 } from './fetch-drafts.js';
 import { executeFactTool, FACT_TOOL_STATUSES, FACT_TOOLS, factsPrompt, listFacts } from './fetch-facts.js';
+import { modelFor } from './fetch-models.js';
 import { applyRunEvent } from './fetch-store.js';
 import { callMcpTool, loadMcpTools, mcpPrompt } from './fetch-mcp.js';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
-const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash';
 const MAX_ITERATIONS = 16;
 const MAX_STEP_RESULT = 6000;
 const STEP_CONFIG = {
@@ -115,7 +115,7 @@ function statusFor(name, routes) {
   return FACT_TOOL_STATUSES[name] || toolStatus(name);
 }
 
-async function callModel(env, chatId, runId, messages, tools, iteration) {
+async function callModel(env, chatId, runId, model, messages, tools, iteration) {
   if (!env.DEEPINFRA_API_KEY) throw new Error('Fetch: The model service is not configured.');
   await applyRunEvent(env, chatId, runId, { type: 'status', detail: 'Thinking…' });
   const response = await fetch('https://api.deepinfra.com/v1/openai/chat/completions', {
@@ -125,16 +125,14 @@ async function callModel(env, chatId, runId, messages, tools, iteration) {
       Authorization: `Bearer ${env.DEEPINFRA_API_KEY}`,
     },
     body: JSON.stringify({
-      model: MODEL,
+      model: model.id,
       messages,
       tools,
       tool_choice: 'auto',
-      reasoning_effort: 'medium',
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: 8192,
-      temperature: 1,
-      top_p: 0.95,
+      ...model.params,
     }),
   });
   if (!response.ok) {
@@ -277,11 +275,13 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
     try {
       const drafts = await step.do('load-drafts', STEP_CONFIG, () => listDrafts(this.env, chatId));
       // The chat's owner scopes the facts shown to and edited by this run.
-      const { email, facts } = await step.do('load-facts', STEP_CONFIG, async () => {
-        const row = await this.env.DB.prepare('SELECT user_email FROM chats WHERE id = ?').bind(chatId).first();
+      const chat = await step.do('load-chat', STEP_CONFIG, async () => {
+        const row = await this.env.DB.prepare('SELECT user_email, model FROM chats WHERE id = ?').bind(chatId).first();
         const owner = row?.user_email ?? '';
-        return { email: owner, facts: owner ? await listFacts(this.env, owner) : [] };
+        return { email: owner, model: row?.model ?? null, facts: owner ? await listFacts(this.env, owner) : [] };
       });
+      const { email, facts } = chat;
+      const model = modelFor(chat.model);
       const mcp = email
         ? await step.do('load-mcp-tools', STEP_CONFIG, () => loadMcpTools(this.env, email))
         : { tools: [], routes: {}, failures: [] };
@@ -297,7 +297,7 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
       for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
         const completion = await step.do(
           `model-${iteration}`, STEP_CONFIG,
-          () => callModel(this.env, chatId, runId, messages, tools, iteration),
+          () => callModel(this.env, chatId, runId, model, messages, tools, iteration),
         );
         if (!completion.toolCalls.length) {
           const content = completion.content || 'I couldn’t generate a response. Please try again.';
@@ -311,7 +311,7 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
         messages.push({
           role: 'assistant',
           content: completion.content || null,
-          // DeepSeek expects its reasoning back while it is still working through tool calls.
+          // Reasoning models expect their reasoning back while still working through tool calls.
           ...(completion.reasoning ? { reasoning_content: completion.reasoning } : {}),
           tool_calls: completion.toolCalls,
         });

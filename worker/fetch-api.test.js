@@ -358,3 +358,36 @@ test('facts tools record idempotently, stay scoped to the user, and soft-delete'
   assert.equal((await listFacts(app.env, EMAIL, { includeDeleted: true }))[0].content, 'Works at Initech');
   assert.match(JSON.parse(await executeFactTool(app.env, EMAIL, 'facts_record', '{"fact":""}')).error, /empty/);
 });
+
+test('a chat picks its model before its first message and keeps it after', async (t) => {
+  const app = setup(t);
+  const models = await (await app.call('/fetch/api/models')).json();
+  assert.equal(models.default, 'deepseek-ai/DeepSeek-V4.1-Flash');
+  assert.ok(models.models.some((model) => model.id === 'Qwen/Qwen3.8-27B' && model.outputPrice > 0));
+  assert.equal(models.models[0].params, undefined);
+
+  const chat = await app.create();
+  assert.equal(chat.model, 'deepseek-ai/DeepSeek-V4.1-Flash');
+  const send = (body) => app.call(`/fetch/api/chats/${chat.id}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await send({ content: 'Hi', model: 'gpt-nope' })).status, 400);
+  assert.equal((await send({ content: 'Hi', model: 'Qwen/Qwen3.8-27B' })).status, 202);
+  assert.equal((await app.get(chat)).model, 'Qwen/Qwen3.8-27B');
+  const list = await (await app.call('/fetch/api/chats')).json();
+  assert.equal(list.chats[0].model, 'Qwen/Qwen3.8-27B');
+
+  await app.callback(chat, { runId: app.calls[0].id, type: 'done', content: 'Hello' });
+  assert.equal((await send({ content: 'Again', model: 'deepseek-ai/DeepSeek-V4.1-Flash' })).status, 409);
+  assert.equal((await send({ content: 'Again', model: 'Qwen/Qwen3.8-27B' })).status, 202);
+  assert.equal((await app.get(chat)).model, 'Qwen/Qwen3.8-27B');
+});
+
+test('a new chat can be created on a chosen model', async (t) => {
+  const app = setup(t);
+  const create = (body) => app.call('/fetch/api/chats', { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await create({ model: 'gpt-nope' })).status, 400);
+  const response = await create({ model: 'Qwen/Qwen3.8-27B' });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).chat.model, 'Qwen/Qwen3.8-27B');
+});

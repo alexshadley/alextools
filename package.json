@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "pnpm db:migrate:local --force && wrangler dev",
     "build": "tsc --noEmit && vite build && node scripts/precache.js",
     "lint": "eslint .",
     "test": "node --experimental-sqlite --test worker/*.test.js",
