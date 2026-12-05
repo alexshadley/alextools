@@ -365,6 +365,51 @@ export default function Fetch() {
   const gmailError = typeof gmail?.error === 'object' ? gmail.error.message : gmail?.error;
   const suggestions = ['Summarize my unread email', 'Find receipts from this month', 'Draft a reply to my latest message'];
 
+  const empty = !visibleChat || visibleChat.turns.length === 0;
+  const composer = <>
+    {error && <div className="mb-3 flex items-center justify-between border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+    <div className="border border-[#121212]">
+      <textarea
+        value={message}
+        onChange={(event) => {
+          setMessage(event.target.value);
+          event.target.style.height = 'auto';
+          event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void sendMessage();
+          }
+        }}
+        disabled={sending || running}
+        rows={2}
+        placeholder={running ? 'Fetch is working in this chat…' : 'Ask Fetch anything…'}
+        className="block max-h-44 min-h-16 w-full resize-none bg-transparent px-4 py-3 text-[1.05rem] leading-relaxed outline-none placeholder:text-[#121212]/40 disabled:cursor-not-allowed"
+        style={serif}
+        aria-label="Message Fetch"
+      />
+      <div className="flex items-center border-t border-[#121212] py-2 pr-2.5 text-[11px] tracking-wide" style={mono}>
+        {pickingModel && models.length > 0 ? (
+          <div className="ml-2.5 min-w-0">
+            <ModelPicker models={models} value={newModel} onChange={chooseModel} disabled={sending} />
+          </div>
+        ) : (
+          <span className="min-w-0 truncate px-4 font-light" title="Model and cost of this chat">{chatModelName ? `${chatModelName} · ` : ''}${cost.toFixed(2)}</span>
+        )}
+        {running ? (
+          <button onClick={() => void stopAgent()} disabled={stopping || sending} className={`ml-auto text-xs ${button('stop', 'md')}`} aria-label="Stop agent">
+            {stopping ? <Spinner /> : <span aria-hidden="true" className="inline-block size-2 bg-current" />} Stop
+          </button>
+        ) : (
+          <button onClick={() => void sendMessage()} disabled={!message.trim() || sending} className={`ml-auto text-xs ${button('primary', 'md')}`} aria-label="Send message">
+            {sending ? <Spinner /> : null} Send →
+          </button>
+        )}
+      </div>
+    </div>
+  </>;
+
   return (
     <div className="relative flex h-dvh overflow-hidden bg-[#fff7f4] text-[#121212]">
       <link rel="stylesheet" precedence="default" href={FONTS} />
@@ -431,22 +476,19 @@ export default function Fetch() {
           </div>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {!visibleChat || visibleChat.turns.length === 0 ? (
-            <div className="mx-auto flex h-full max-w-3xl flex-col justify-center px-6 py-12 md:px-10">
-              <div className="border border-[#121212] bg-[#f4d06f]">
-                <div className="px-8 pt-8 pb-6">
-                  <h2 className="text-3xl font-semibold" style={serif}>What can Fetch bring you?</h2>
-                  <p className="mt-3 text-lg leading-snug" style={serif}>Ask about your inbox, find an old conversation, or have an email drafted for you to review and send.</p>
-                </div>
-                <div className="border-t border-[#121212]">{suggestions.map((suggestion) => (
-                  <button key={suggestion} onClick={() => setMessage(suggestion)} className="flex w-full items-center justify-between border-b border-[#121212] px-8 py-3 text-left text-sm font-medium tracking-wide last:border-b-0 hover:bg-[#121212] hover:text-[#f4d06f]" style={mono}>
-                    {suggestion} <span aria-hidden="true">→</span>
-                  </button>
-                ))}</div>
-              </div>
+        {empty ? (
+          <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
+            <div className="mx-auto w-full max-w-3xl px-6 py-10 md:px-10">
+              <div className="mb-3 flex flex-wrap gap-2 text-[11px] tracking-wide" style={mono}>{suggestions.map((suggestion) => (
+                <button key={suggestion} onClick={() => setMessage(suggestion)} className="border border-[#121212]/20 px-2.5 py-1 text-[#121212]/55 transition-colors hover:border-[#121212] hover:text-[#121212]">
+                  {suggestion}
+                </button>
+              ))}</div>
+              {composer}
             </div>
-          ) : (
+          </div>
+        ) : <>
+          <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto max-w-3xl px-6 py-8 md:px-10">
               <div className="flex flex-col gap-8">{visibleChat.turns.map((turn, turnIndex) => {
                 const live = running && turnIndex === visibleChat.turns.length - 1;
@@ -471,54 +513,13 @@ export default function Fetch() {
               })}</div>
               <div ref={bottomRef} className="h-4" />
             </div>
-          )}
-        </div>
-
-        <div className="shrink-0 border-t border-[#121212]">
-          <div className="mx-auto max-w-3xl px-6 py-5 md:px-10">
-            {error && <div className="mb-3 flex items-center justify-between border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
-            <div className="border border-[#121212]">
-              <textarea
-                value={message}
-                onChange={(event) => {
-                  setMessage(event.target.value);
-                  event.target.style.height = 'auto';
-                  event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`;
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    void sendMessage();
-                  }
-                }}
-                disabled={sending || running}
-                rows={2}
-                placeholder={running ? 'Fetch is working in this chat…' : 'Ask Fetch anything…'}
-                className="block max-h-44 min-h-16 w-full resize-none bg-transparent px-4 py-3 text-[1.05rem] leading-relaxed outline-none placeholder:text-[#121212]/40 disabled:cursor-not-allowed"
-                style={serif}
-                aria-label="Message Fetch"
-              />
-              <div className="flex items-center border-t border-[#121212] py-2 pr-2.5 text-[11px] tracking-wide" style={mono}>
-                {pickingModel && models.length > 0 ? (
-                  <div className="ml-2.5 min-w-0">
-                    <ModelPicker models={models} value={newModel} onChange={chooseModel} disabled={sending} />
-                  </div>
-                ) : (
-                  <span className="min-w-0 truncate px-4 font-light" title="Model and cost of this chat">{chatModelName ? `${chatModelName} · ` : ''}${cost.toFixed(2)}</span>
-                )}
-                {running ? (
-                  <button onClick={() => void stopAgent()} disabled={stopping || sending} className={`ml-auto text-xs ${button('stop', 'md')}`} aria-label="Stop agent">
-                    {stopping ? <Spinner /> : <span aria-hidden="true" className="inline-block size-2 bg-current" />} Stop
-                  </button>
-                ) : (
-                  <button onClick={() => void sendMessage()} disabled={!message.trim() || sending} className={`ml-auto text-xs ${button('primary', 'md')}`} aria-label="Send message">
-                    {sending ? <Spinner /> : null} Send →
-                  </button>
-                )}
-              </div>
+          </div>
+          <div className="shrink-0">
+            <div className="mx-auto max-w-3xl px-6 py-5 md:px-10">
+              {composer}
             </div>
           </div>
-        </div>
+        </>}
         </>}
       </main>
 
