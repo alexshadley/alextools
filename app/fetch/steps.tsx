@@ -315,6 +315,16 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         details: <DraftDetails draft={draft} />,
       };
     }
+    case 'send_email_to_self': {
+      const to = str(result.to);
+      return {
+        icon: <GmailIcon />,
+        title: done ? 'Emailed you' : 'Emailing you',
+        primary: <span className="font-semibold" style={serif}>{str(args.subject) || '(no subject)'}</span>,
+        meta: to ? `To ${to}` : undefined,
+        details: <DraftDetails draft={{ to: to || 'You', subject: args.subject, body: args.body }} />,
+      };
+    }
     case 'facts_record':
     case 'facts_update':
     case 'facts_delete': {

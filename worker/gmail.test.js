@@ -47,12 +47,62 @@ function messagePayload(headers) {
   };
 }
 
-test('exports only search and read tools with useful statuses', () => {
-  assert.deepEqual(GMAIL_TOOLS.map((tool) => tool.function.name), ['gmail_search', 'gmail_read']);
+test('exports search, read, and send-to-self tools with useful statuses', () => {
+  assert.deepEqual(GMAIL_TOOLS.map((tool) => tool.function.name), ['gmail_search', 'gmail_read', 'send_email_to_self']);
   assert.ok(GMAIL_TOOLS.every((tool) => tool.type === 'function'));
   assert.equal(toolStatus('gmail_search'), 'Searching Gmail…');
   assert.equal(toolStatus('gmail_read'), 'Reading email…');
+  assert.equal(toolStatus('send_email_to_self'), 'Emailing you…');
   assert.equal(toolStatus('gmail_send'), 'Using Gmail…');
+});
+
+test('send_email_to_self takes no recipient argument', () => {
+  const tool = GMAIL_TOOLS.find((candidate) => candidate.function.name === 'send_email_to_self');
+  assert.deepEqual(Object.keys(tool.function.parameters.properties), ['subject', 'body']);
+  assert.equal(tool.function.parameters.additionalProperties, false);
+});
+
+test("send_email_to_self sends only to the account's own address", async (t) => {
+  const calls = mockFetch(t, (call) => (call.init.method === 'GET'
+    ? jsonResponse({ emailAddress: 'Alex@Example.com' })
+    : jsonResponse({ id: 'sent-1', threadId: 'thread-1' })));
+  const output = JSON.parse(await executeGmailTool(
+    'send_email_to_self',
+    JSON.stringify({ subject: 'Daily digest', body: 'Hello me', to: 'someone@else.com' }),
+    TOKEN,
+    { ownerEmail: 'alex@example.com' },
+  ));
+
+  assert.deepEqual(output, { sent: true, to: 'Alex@Example.com', subject: 'Daily digest', id: 'sent-1', threadId: 'thread-1' });
+  assert.equal(new URL(calls[0].url).pathname, '/gmail/v1/users/me/profile');
+  assert.equal(new URL(calls[1].url).pathname, '/gmail/v1/users/me/messages/send');
+  const mime = decodeBase64Url(JSON.parse(calls[1].init.body).raw);
+  assert.match(mime, /^To: Alex@Example\.com\r\n/);
+  assert.doesNotMatch(mime, /someone@else\.com/);
+  assert.doesNotMatch(mime, /^Cc:/m);
+});
+
+test('send_email_to_self refuses when the Gmail account is not the chat owner', async (t) => {
+  for (const ownerEmail of ['other@example.com', '', undefined]) {
+    const calls = mockFetch(t, () => jsonResponse({ emailAddress: 'alex@example.com' }));
+    const output = JSON.parse(await executeGmailTool(
+      'send_email_to_self', JSON.stringify({ subject: 'Hi', body: 'Body' }), TOKEN, { ownerEmail },
+    ));
+    assert.match(output.error, /nothing was sent/);
+    assert.ok(calls.every((call) => !call.url.includes('/messages/send')));
+    t.mock.restoreAll();
+  }
+});
+
+test('send_email_to_self validates subject and body before calling Gmail', async (t) => {
+  const calls = mockFetch(t, () => jsonResponse({ emailAddress: 'alex@example.com' }));
+  for (const args of [{ subject: 'Hi', body: '  ' }, { subject: 'Line\nbreak', body: 'Body' }, { body: 'Body' }]) {
+    const output = JSON.parse(await executeGmailTool(
+      'send_email_to_self', JSON.stringify(args), TOKEN, { ownerEmail: 'alex@example.com' },
+    ));
+    assert.ok(output.error);
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('gmail_search fetches concise metadata for each result', async (t) => {

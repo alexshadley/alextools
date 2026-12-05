@@ -51,11 +51,32 @@ export const GMAIL_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'send_email_to_self',
+      description: "Send a plain-text email to the user's own Gmail address, for example a summary, reminder, or report they asked to receive. The recipient is always the user's own account and cannot be changed. To email anyone else, create a draft instead.",
+      parameters: {
+        type: 'object',
+        properties: {
+          subject: { type: 'string', description: 'Subject line.' },
+          body: { type: 'string', description: 'Plain-text body.' },
+        },
+        required: ['subject', 'body'],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
+
+export const SEND_TO_SELF_TOOL = 'send_email_to_self';
+const SEND_MAX_SUBJECT = 998;
+const SEND_MAX_BODY = 200_000;
 
 const TOOL_STATUSES = {
   gmail_search: 'Searching Gmail…',
   gmail_read: 'Reading email…',
+  send_email_to_self: 'Emailing you…',
 };
 
 export function toolStatus(name) {
@@ -397,6 +418,30 @@ export async function sendEmail(accessToken, { to, cc = '', subject, body, reply
   };
 }
 
+/**
+ * Sends an email whose only recipient is the Google account the token belongs to. The
+ * address comes from Gmail's profile, never from the model, and must match the chat owner.
+ */
+async function sendToSelf(args, accessToken, ownerEmail) {
+  const { subject, body } = args;
+  if (typeof subject !== 'string' || subject.length > SEND_MAX_SUBJECT || /[\r\n]/.test(subject)) {
+    throw new GmailToolError(`subject must be a single-line string of at most ${SEND_MAX_SUBJECT} characters.`);
+  }
+  if (typeof body !== 'string' || !body.trim() || body.length > SEND_MAX_BODY) {
+    throw new GmailToolError('body must be a non-empty string.');
+  }
+  const profile = await gmailRequest('GET', '/profile', accessToken);
+  const address = typeof profile.emailAddress === 'string' ? profile.emailAddress.trim() : '';
+  if (!address || /[\s,;<>"]/.test(address)) {
+    throw new GmailToolError("Gmail did not report the user's email address, so nothing was sent.");
+  }
+  if (typeof ownerEmail !== 'string' || address.toLowerCase() !== ownerEmail.trim().toLowerCase()) {
+    throw new GmailToolError("The connected Gmail account is not this chat's owner, so nothing was sent.");
+  }
+  const sent = await sendEmail(accessToken, { to: address, subject, body });
+  return { sent: true, to: address, subject, id: sent.id, threadId: sent.threadId };
+}
+
 function unknownTool(name, accessToken) {
   let label = typeof name === 'string' ? name : String(name);
   if (typeof accessToken === 'string' && accessToken) {
@@ -405,7 +450,8 @@ function unknownTool(name, accessToken) {
   return { error: `Unknown tool: ${label}` };
 }
 
-export async function executeGmailTool(name, argumentsJson, accessToken) {
+/** `ownerEmail` is the chat owner's address; send_email_to_self only sends there. */
+export async function executeGmailTool(name, argumentsJson, accessToken, { ownerEmail } = {}) {
   let result;
   try {
     let args;
@@ -420,6 +466,7 @@ export async function executeGmailTool(name, argumentsJson, accessToken) {
 
     if (name === 'gmail_search') result = await search(args, accessToken);
     else if (name === 'gmail_read') result = await read(args, accessToken);
+    else if (name === SEND_TO_SELF_TOOL) result = await sendToSelf(args, accessToken, ownerEmail);
     else result = unknownTool(name, accessToken);
   } catch (error) {
     result = error instanceof GmailToolError

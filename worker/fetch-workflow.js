@@ -8,7 +8,7 @@ import { modelFor } from './fetch-models.js';
 import { applyRunEvent } from './fetch-store.js';
 import { callMcpTool, loadMcpTools, mcpPrompt } from './fetch-mcp.js';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
-import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
+import { executeGmailTool, GMAIL_TOOLS, SEND_TO_SELF_TOOL, toolStatus } from './gmail.js';
 import { executeWebTool, WEB_TOOL_STATUSES, WEB_TOOLS } from './fetch-web.js';
 
 const MAX_ITERATIONS = 16;
@@ -22,7 +22,10 @@ const MCP_STEP_CONFIG = { retries: { limit: 0, delay: '1 second' }, timeout: '10
 const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS, ...SCHEDULE_TOOLS, ...FACT_TOOLS, ...WEB_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail and web tools.
 You can search Gmail, read messages, and write email drafts. Drafts appear in a panel beside
-the chat, where the user reviews, edits, and sends them; you cannot send email yourself.
+the chat, where the user reviews, edits, and sends them.
+The only email you can send yourself is to the user's own address, with send_email_to_self. Use it when
+the user asks to be emailed something (a summary, reminder, or scheduled report). It cannot reach anyone
+else: every email to another person must be a draft for the user to send.
 When the user wants changes to an existing draft, update it rather than creating another.
 When replying to an email, pass its message ID so the reply stays in the same thread.
 You can also create scheduled jobs that start a new chat with startup instructions on a cron schedule.
@@ -243,8 +246,8 @@ async function executeToolOnce(env, context, call, getAccessToken) {
   // Fact and draft tools are safe to retry: new rows take IDs derived from the run and tool call.
   let result;
   const route = Object.hasOwn(context.mcpRoutes, name) ? context.mcpRoutes[name] : null;
-  if (route && existing) {
-    // An earlier attempt was interrupted after it may have reached the server.
+  if ((route || name === SEND_TO_SELF_TOOL) && existing) {
+    // An earlier attempt was interrupted after it may have reached the server or sent the email.
     result = JSON.stringify({ error: 'This tool call was interrupted and may or may not have taken effect. Check before retrying.' });
   } else if (route) {
     result = await callMcpTool(env, context.email, route, call.function.arguments);
@@ -260,7 +263,9 @@ async function executeToolOnce(env, context, call, getAccessToken) {
     // Searches and page reads have no side effects, so an interrupted call is simply repeated.
     result = await executeWebTool(env, name, call.function.arguments);
   } else {
-    result = await executeGmailTool(name, call.function.arguments, await getAccessToken());
+    result = await executeGmailTool(name, call.function.arguments, await getAccessToken(), {
+      ownerEmail: context.email,
+    });
   }
   await env.DB.prepare(`
     UPDATE workflow_tool_results SET status = 'completed', result_json = ?, completed_at = ?
