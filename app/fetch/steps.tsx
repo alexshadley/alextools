@@ -403,7 +403,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
       const nextRuns = Array.isArray(job.nextRuns) ? job.nextRuns.map(str) : [];
       return {
         icon: <ClockIcon />,
-        title: done ? 'Scheduled job' : 'Scheduling job',
+        title: done ? 'Created automation' : 'Creating automation',
         primary: <span className="font-semibold" style={serif}>{str(args.title)}</span>,
         meta: [str(args.cron), str(job.timezone) || str(args.timezone)].filter(Boolean).join(' · '),
         details: <>
@@ -418,7 +418,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
       const jobs = Array.isArray(result.jobs) ? result.jobs.map(asObject) : [];
       return {
         icon: <ClockIcon />,
-        title: done ? 'Checked scheduled jobs' : 'Checking scheduled jobs',
+        title: done ? 'Checked automations' : 'Checking automations',
         meta: step.status === 'done' ? `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}` : undefined,
         details: jobs.length ? <div className="space-y-1 px-4 py-2.5">
           {jobs.map((job) => <div key={str(job.id)} className="flex gap-3 text-[11px] tracking-wide" style={mono}>
@@ -434,8 +434,8 @@ function cardFor(step: ToolStep, done: boolean): CardView {
       const changed = ['title', 'instructions', 'cron', 'timezone'].filter((key) => key in args);
       return {
         icon: <ClockIcon />,
-        title: done ? 'Edited scheduled job' : 'Editing scheduled job',
-        primary: <span className="font-semibold" style={serif}>{str(job.title) || str(args.title) || 'Scheduled job'}</span>,
+        title: done ? 'Edited automation' : 'Editing automation',
+        primary: <span className="font-semibold" style={serif}>{str(job.title) || str(args.title) || 'Automation'}</span>,
         meta: [str(job.cron), str(job.timezone), changed.length ? `Changed ${changed.join(', ')}` : ''].filter(Boolean).join(' · ') || undefined,
         details: job.instructions ? <>
           {nextRuns.length > 0 && <div className="space-y-1 border-b border-[#121212]/15 px-4 py-2.5">
@@ -449,9 +449,9 @@ function cardFor(step: ToolStep, done: boolean): CardView {
       const job = asObject(result.job);
       return {
         icon: <ClockIcon />,
-        title: done ? 'Deleted scheduled job' : 'Deleting scheduled job',
+        title: done ? 'Archived automation' : 'Archiving automation',
         primary: job.title ? <span className="font-semibold" style={serif}>{str(job.title)}</span> : undefined,
-        meta: job.title ? 'Restore it from Scheduled jobs' : undefined,
+        meta: job.title ? 'Restore it from Automations › Archived' : undefined,
       };
     }
     default: {

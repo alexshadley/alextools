@@ -181,8 +181,8 @@ test('the Fetch tools list, edit and delete jobs', async (t) => {
   assert.notEqual(detail.nextRunAt, job.nextRunAt);
 
   assert.match((await tool('schedule_job_update', { job_id: job.id, cron: 'nope' })).error, /five cron fields/);
-  assert.match((await tool('schedule_job_update', { job_id: gone.id, title: 'Back' })).error, /No scheduled job/);
-  assert.match((await tool('schedule_job_delete', { job_id: 'missing' })).error, /No scheduled job/);
+  assert.match((await tool('schedule_job_update', { job_id: gone.id, title: 'Back' })).error, /No running automation/);
+  assert.match((await tool('schedule_job_delete', { job_id: 'missing' })).error, /No running automation/);
 
   const deleted = await tool('schedule_job_delete', { job_id: job.id });
   assert.equal(deleted.deleted, true);
@@ -193,5 +193,5 @@ test('the Fetch tools list, edit and delete jobs', async (t) => {
   // Another user's jobs are invisible to the tools.
   await app.env.DB.prepare('UPDATE scheduled_jobs SET user_email = ?, deleted_at = NULL').bind('other@example.com').run();
   assert.deepEqual((await tool('schedule_job_list', {})).jobs, []);
-  assert.match((await tool('schedule_job_delete', { job_id: job.id })).error, /No scheduled job/);
+  assert.match((await tool('schedule_job_delete', { job_id: job.id })).error, /No running automation/);
 });

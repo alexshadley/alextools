@@ -126,10 +126,10 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
 
   return (
     <div className="mx-auto max-w-3xl px-6 py-8 md:px-10">
-      <button onClick={onBack} className="mb-4 text-xs font-medium tracking-wide" style={mono}>← All jobs</button>
+      <button onClick={onBack} className="mb-4 text-xs font-medium tracking-wide" style={mono}>← All automations</button>
       {deleted && (
         <div className="mb-4 flex items-center border border-[#121212] bg-[#f4d06f] pr-2.5 text-xs" style={mono}>
-          <span className="px-4 py-2.5">Deleted {when(job!.deletedAt)}. It will not run until restored.</span>
+          <span className="px-4 py-2.5">Archived {when(job!.deletedAt)}. It will not run until restored.</span>
           <button onClick={() => void restore()} disabled={busy !== null} className={`ml-auto ${button()}`}>Restore →</button>
         </div>
       )}
@@ -158,10 +158,10 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
               : <span className="font-light">Checking schedule…</span>}
         </div>
         <div className="flex items-center gap-2 px-4 py-2.5 text-xs" style={mono}>
-          {job && !deleted && <button onClick={() => void remove()} disabled={busy !== null} className={button('danger', 'md')}>Delete</button>}
+          {job && !deleted && <button onClick={() => void remove()} disabled={busy !== null} className={button('danger', 'md')}>{busy === 'delete' ? 'Archiving…' : 'Archive'}</button>}
           <span className="ml-auto flex gap-2">
             {job && !deleted && <button onClick={() => void runNow()} disabled={busy !== null || dirty} title={dirty ? 'Save changes first' : undefined} className={button('plain', 'md')}>{busy === 'run' ? 'Starting…' : 'Run now'}</button>}
-            {!deleted && <button onClick={() => void save()} disabled={busy !== null || (job !== null && !dirty) || !draft.instructions.trim()} className={button('primary', 'md')}>{busy === 'save' ? 'Saving…' : job ? 'Save changes →' : 'Create job →'}</button>}
+            {!deleted && <button onClick={() => void save()} disabled={busy !== null || (job !== null && !dirty) || !draft.instructions.trim()} className={button('primary', 'md')}>{busy === 'save' ? 'Saving…' : job ? 'Save changes →' : 'Create automation →'}</button>}
           </span>
         </div>
       </div>
@@ -197,7 +197,6 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
 }) {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState('');
-  const [showDeleted, setShowDeleted] = useState(false);
 
   const update = useCallback((next: Job[]) => {
     setJobs(next);
@@ -219,7 +218,6 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
   const replace = (job: Job) => update([job, ...(jobs ?? []).filter((item) => item.id !== job.id)]
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt)));
   const active = (jobs ?? []).filter((job) => !job.deletedAt);
-  const deleted = (jobs ?? []).filter((job) => job.deletedAt);
   const selected = jobId && jobId !== 'new' ? jobs?.find((job) => job.id === jobId) ?? null : null;
 
   if (jobId && (jobId === 'new' || selected)) {
@@ -239,13 +237,13 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
   return (
     <div className="mx-auto max-w-3xl px-6 py-8 md:px-10">
       {error && <p className="mb-4 border border-[#e20a39] bg-[#f8e6ea] px-3 py-2 text-xs text-[#e20a39]" style={mono}>{error}</p>}
-      {jobs === null ? <p className="text-xs" style={mono}>Loading jobs…</p> : active.length === 0 ? (
+      {jobs === null ? <p className="text-xs" style={mono}>Loading automations…</p> : active.length === 0 ? (
         <div className="border border-[#121212] bg-[#f4d06f]">
           <div className="px-8 pt-8 pb-6">
-            <h2 className="text-3xl font-semibold" style={serif}>Nothing scheduled yet.</h2>
-            <p className="mt-3 text-lg leading-snug" style={serif}>A scheduled job starts a new chat with your instructions on a cron schedule. Create one here, or ask Fetch to schedule something for you.</p>
+            <h2 className="text-3xl font-semibold" style={serif}>No automations running.</h2>
+            <p className="mt-3 text-lg leading-snug" style={serif}>An automation starts a new chat with your instructions on a cron schedule. Create one here, or ask Fetch to schedule something for you.</p>
           </div>
-          <button onClick={() => onSelectJob('new')} className="flex w-full items-center justify-between border-t border-[#121212] px-8 py-3 text-left text-sm font-medium tracking-wide hover:bg-[#121212] hover:text-[#f4d06f]" style={mono}>New scheduled job <span aria-hidden="true">+</span></button>
+          <button onClick={() => onSelectJob('new')} className="flex w-full items-center justify-between border-t border-[#121212] px-8 py-3 text-left text-sm font-medium tracking-wide hover:bg-[#121212] hover:text-[#f4d06f]" style={mono}>New automation <span aria-hidden="true">+</span></button>
         </div>
       ) : (
         <div className="flex flex-col gap-4">{active.map((job) => (
@@ -262,22 +260,6 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
         ))}</div>
       )}
 
-      {deleted.length > 0 && (
-        <section className="mt-8">
-          <button onClick={() => setShowDeleted(!showDeleted)} className="mb-2 text-[11px] font-medium tracking-wide" style={mono}>
-            {showDeleted ? '▾' : '▸'} Deleted · {deleted.length}
-          </button>
-          {showDeleted && <div className="border border-[#121212]">{deleted.map((job) => (
-            <div key={job.id} className="flex items-center border-b border-[#121212] pr-3 last:border-b-0">
-              <button onClick={() => onSelectJob(job.id)} className="min-w-0 flex-1 px-4 py-2.5 text-left">
-                <span className="block truncate text-base text-[#121212]/60 line-through" style={serif}>{job.title}</span>
-                <span className="block text-[11px] font-light tracking-wide" style={mono}>{job.cron} · deleted {when(job.deletedAt)}</span>
-              </button>
-              <button onClick={() => void api<{ job: Job }>(`/fetch/api/jobs/${job.id}/restore`, send('POST')).then((data) => replace(data.job), (reason) => setError(message(reason)))} className={`${button()} text-xs`} style={mono}>Restore</button>
-            </div>
-          ))}</div>}
-        </section>
-      )}
     </div>
   );
 }

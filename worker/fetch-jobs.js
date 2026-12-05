@@ -150,8 +150,8 @@ export async function spawnJobChat(env, job, scheduledFor) {
   ).bind(job.user_email).first();
   const assistant = { id: runId, role: 'assistant', content: '', createdAt: now };
   if (!credential) {
-    assistant.content = 'I couldn’t run this scheduled job.';
-    assistant.error = 'Google authorization is missing. Reconnect Gmail, then save the job again.';
+    assistant.content = 'I couldn’t run this automation.';
+    assistant.error = 'Google authorization is missing. Reconnect Gmail, then save the automation again.';
   }
   const turns = [
     { id: crypto.randomUUID(), role: 'user', content: job.instructions, createdAt: now, scheduledJobId: job.id, scheduledFor },
@@ -163,7 +163,7 @@ export async function spawnJobChat(env, job, scheduledFor) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     chatId, job.user_email, job.title, JSON.stringify(turns),
-    credential ? 'running' : 'idle', credential ? 'Starting scheduled job…' : null,
+    credential ? 'running' : 'idle', credential ? 'Starting automation…' : null,
     credential ? runId : null, credential?.oauth_token ?? null, job.id, now, now,
   ).run();
   if (credential) await startWorkflow(env, chatId, runId, turns, { timeZone: job.timezone, now });
@@ -256,13 +256,13 @@ export async function handleJobsApi(request, env, path, auth) {
     if (!match) return json({ error: 'Not found' }, 404);
     const [, id, action] = match;
     const row = await findJobRow(env, id, email);
-    if (!row) return json({ error: 'Scheduled job not found' }, 404);
+    if (!row) return json({ error: 'Automation not found' }, 404);
     const now = new Date().toISOString();
 
     if (!action && request.method === 'GET') return json({ job: await findJob(env, id, email) });
 
     if (!action && request.method === 'PATCH') {
-      if (row.deleted_at) return json({ error: 'Restore this job before editing it.' }, 409);
+      if (row.deleted_at) return json({ error: 'Restore this automation before editing it.' }, 409);
       const fields = validateJobInput(await readJson(request), row);
       await saveSessionCredential(env, auth);
       const scheduleChanged = fields.cron !== row.cron || fields.timezone !== row.timezone;
@@ -291,7 +291,7 @@ export async function handleJobsApi(request, env, path, auth) {
     }
 
     if (action === 'run' && request.method === 'POST') {
-      if (row.deleted_at) return json({ error: 'Restore this job before running it.' }, 409);
+      if (row.deleted_at) return json({ error: 'Restore this automation before running it.' }, 409);
       if (!env.FETCH_AGENT) return json({ error: 'The agent is not configured yet.' }, 503);
       if (!await saveSessionCredential(env, auth)) return json({ error: 'Reconnect Gmail to run jobs.' }, 409);
       const chatId = await spawnJobChat(env, row, `manual:${now}`);
@@ -308,9 +308,9 @@ export async function handleJobsApi(request, env, path, auth) {
 
 // Agent tools ----------------------------------------------------------------------------------
 
-const JOB_ID = { type: 'string', description: 'The job ID from schedule_job_list.' };
+const JOB_ID = { type: 'string', description: 'The automation ID from schedule_job_list.' };
 const JOB_FIELDS = {
-  title: { type: 'string', description: 'A short name for the job, under 60 characters.' },
+  title: { type: 'string', description: 'A short name for the automation, under 60 characters.' },
   instructions: {
     type: 'string',
     description: 'Self-contained startup instructions for each run, written as the user would ask them. Each run starts with no memory of this chat.',
@@ -327,7 +327,7 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_create',
-      description: 'Create a scheduled job. At each scheduled time Fetch starts a new chat whose first message is the instructions and runs it with the same tools. Jobs are checked every 10 minutes, so runs start within about 10 minutes of the scheduled time and run at most once per check. The user can edit or delete jobs under Scheduled jobs in the sidebar.',
+      description: 'Create an automation: a scheduled task. At each scheduled time Fetch starts a new chat whose first message is the instructions and runs it with the same tools. Automations are checked every 10 minutes, so runs start within about 10 minutes of the scheduled time and run at most once per check. The user can edit or archive automations under the Automations tab in the sidebar.',
       parameters: {
         type: 'object',
         properties: {
@@ -343,7 +343,7 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_list',
-      description: "List the user's scheduled jobs with their IDs, schedules, instructions, and next runs. Use it to find a job before editing or deleting it.",
+      description: "List the user's running automations with their IDs, schedules, instructions, and next runs. Use it to find an automation before editing or archiving it.",
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -351,7 +351,7 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_update',
-      description: 'Edit a scheduled job. Pass only the fields to change; the others keep their current values.',
+      description: 'Edit an automation. Pass only the fields to change; the others keep their current values.',
       parameters: {
         type: 'object',
         properties: { job_id: JOB_ID, ...JOB_FIELDS },
@@ -364,7 +364,7 @@ export const SCHEDULE_TOOLS = [
     type: 'function',
     function: {
       name: 'schedule_job_delete',
-      description: 'Delete a scheduled job so it stops running. The user can restore it from Scheduled jobs in the sidebar.',
+      description: 'Archive an automation so it stops running. The user can restore it from the Archived section of the Automations tab in the sidebar.',
       parameters: {
         type: 'object',
         properties: { job_id: JOB_ID },
@@ -378,10 +378,10 @@ export const SCHEDULE_TOOLS = [
 export const SCHEDULE_TOOL_NAMES = new Set(SCHEDULE_TOOLS.map((tool) => tool.function.name));
 
 export const SCHEDULE_TOOL_STATUSES = {
-  schedule_job_create: 'Scheduling job…',
-  schedule_job_list: 'Checking scheduled jobs…',
-  schedule_job_update: 'Editing scheduled job…',
-  schedule_job_delete: 'Deleting scheduled job…',
+  schedule_job_create: 'Creating automation…',
+  schedule_job_list: 'Checking automations…',
+  schedule_job_update: 'Editing automation…',
+  schedule_job_delete: 'Archiving automation…',
 };
 
 async function deterministicId(...parts) {
@@ -417,7 +417,7 @@ async function saveChatCredential(env, chat) {
 async function liveJobRow(env, email, jobId) {
   if (typeof jobId !== 'string' || !jobId) throw new JobInputError('job_id is required. Find it with schedule_job_list.');
   const row = await findJobRow(env, jobId, email);
-  if (!row || row.deleted_at) throw new JobInputError('No scheduled job has that ID. Find it with schedule_job_list.');
+  if (!row || row.deleted_at) throw new JobInputError('No running automation has that ID. Find it with schedule_job_list.');
   return row;
 }
 
@@ -468,7 +468,7 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
       return JSON.stringify({
         deleted: true,
         job: { id: row.id, title: row.title },
-        note: 'The user can restore this job from Scheduled jobs in the sidebar.',
+        note: 'The user can restore this automation from the Archived section of the Automations tab in the sidebar.',
       });
     }
 
@@ -486,11 +486,11 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
     return JSON.stringify({
       created: true,
       job: describeJob({ id, ...fields }),
-      note: 'Runs start within about 10 minutes of each scheduled time. The user can edit or delete this job under Scheduled jobs in the sidebar.',
+      note: 'Runs start within about 10 minutes of each scheduled time. The user can edit or archive this automation under the Automations tab in the sidebar.',
     });
   } catch (error) {
     if (error instanceof JobInputError) return JSON.stringify({ error: error.message });
     console.error('Schedule tool failed:', error);
-    return JSON.stringify({ error: 'The scheduled job tool failed. Please try again.' });
+    return JSON.stringify({ error: 'The automation tool failed. Please try again.' });
   }
 }
