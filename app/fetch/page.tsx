@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Draft, DraftsPane } from './drafts';
+import Connections from './connections';
 import Facts from './facts';
 import Jobs, { type Job } from './jobs';
 import Markdown from './markdown';
@@ -52,7 +53,10 @@ export default function Fetch() {
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
-  const [view, setView] = useState<'chat' | 'facts'>(() => new URLSearchParams(location.search).get('view') === 'facts' ? 'facts' : 'chat');
+  const [view, setView] = useState<'chat' | 'facts' | 'connections'>(() => {
+    const requested = new URLSearchParams(location.search).get('view');
+    return requested === 'facts' || requested === 'connections' ? requested : 'chat';
+  });
   const activeIdRef = useRef(activeId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -106,12 +110,12 @@ export default function Fetch() {
     history.replaceState(null, '', url);
   }, []);
 
-  const openFacts = () => {
-    setView('facts');
+  const openPage = (page: 'facts' | 'connections') => {
+    setView(page);
     setShowJobs(false);
     setSidebarOpen(false);
     const url = new URL(location.href);
-    url.searchParams.set('view', 'facts');
+    url.searchParams.set('view', page);
     url.searchParams.delete('job');
     history.replaceState(null, '', url);
   };
@@ -296,8 +300,11 @@ export default function Fetch() {
         <button onClick={() => openJobs(null)} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${showJobs ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           Scheduled jobs <span className="font-light">{activeJobs.length}</span>
         </button>
-        <button onClick={openFacts} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
+        <button onClick={() => openPage('facts')} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'facts' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
           What Fetch knows about you <span aria-hidden="true">→</span>
+        </button>
+        <button onClick={() => openPage('connections')} className={`flex items-center justify-between border-b border-[#121212] px-5 py-3 text-sm font-medium tracking-wide ${view === 'connections' ? 'bg-[#121212] text-[#f4d06f]' : 'hover:bg-[#f4d06f]/25'}`} style={mono}>
+          Connected tools <span aria-hidden="true">→</span>
         </button>
         <nav className="flex-1 overflow-y-auto" aria-label="Chats">
           {loading ? <div className="flex items-center gap-2 px-5 py-4 text-xs" style={mono}><Spinner /> Loading chats…</div>
@@ -330,7 +337,8 @@ export default function Fetch() {
         </div>
       </aside>
 
-      {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
+      {view === 'facts' ? <Facts onOpenChat={openChat} onOpenSidebar={() => setSidebarOpen(true)} />
+        : view === 'connections' ? <Connections onOpenSidebar={() => setSidebarOpen(true)} /> : <main className="flex min-w-0 flex-1 flex-col">
         {showJobs ? <>
           <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
             <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>

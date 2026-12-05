@@ -56,7 +56,7 @@ export function setup(t, { signedIn = true, failStart = false, failTerminate = f
   };
 
   const call = (path, init = {}) => handleFetchApi(
-    new Request(`https://alextools.io${path}`, init), env, path, auth,
+    new Request(`https://alextools.io${path}`, init), env, new URL(path, 'https://alextools.io').pathname, auth,
   );
   const create = async () => {
     const response = await call('/fetch/api/chats', { method: 'POST' });

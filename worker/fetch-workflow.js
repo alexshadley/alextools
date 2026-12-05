@@ -5,6 +5,7 @@ import {
 } from './fetch-drafts.js';
 import { executeFactTool, FACT_TOOL_STATUSES, FACT_TOOLS, factsPrompt, listFacts } from './fetch-facts.js';
 import { applyRunEvent } from './fetch-store.js';
+import { callMcpTool, loadMcpTools, mcpPrompt } from './fetch-mcp.js';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
 import { executeGmailTool, GMAIL_TOOLS, toolStatus } from './gmail.js';
 
@@ -15,6 +16,8 @@ const STEP_CONFIG = {
   retries: { limit: 2, delay: '10 seconds', backoff: 'exponential' },
   timeout: '30 minutes',
 };
+// MCP tools may change data on another service, so a failed call is never repeated.
+const MCP_STEP_CONFIG = { retries: { limit: 0, delay: '1 second' }, timeout: '10 minutes' };
 const TOOLS = [...GMAIL_TOOLS, ...DRAFT_TOOLS, ...SCHEDULE_TOOLS, ...FACT_TOOLS];
 const SYSTEM_PROMPT = `You are Fetch, a concise, helpful assistant with Gmail tools.
 You can search Gmail, read messages, and write email drafts. Drafts appear in a panel beside
@@ -105,13 +108,14 @@ function toolCallsFrom(fragments, iteration) {
   }));
 }
 
-function statusFor(name) {
+function statusFor(name, routes) {
+  if (Object.hasOwn(routes, name)) return `Using ${routes[name].server}…`;
   if (Object.hasOwn(DRAFT_TOOL_STATUSES, name)) return DRAFT_TOOL_STATUSES[name];
   if (SCHEDULE_TOOL_NAMES.has(name)) return 'Scheduling job…';
   return FACT_TOOL_STATUSES[name] || toolStatus(name);
 }
 
-async function callModel(env, chatId, runId, messages, iteration) {
+async function callModel(env, chatId, runId, messages, tools, iteration) {
   if (!env.DEEPINFRA_API_KEY) throw new Error('Fetch: The model service is not configured.');
   await applyRunEvent(env, chatId, runId, { type: 'status', detail: 'Thinking…' });
   const response = await fetch('https://api.deepinfra.com/v1/openai/chat/completions', {
@@ -123,7 +127,7 @@ async function callModel(env, chatId, runId, messages, iteration) {
     body: JSON.stringify({
       model: MODEL,
       messages,
-      tools: TOOLS,
+      tools,
       tool_choice: 'auto',
       reasoning_effort: 'medium',
       stream: true,
@@ -233,7 +237,13 @@ async function executeToolOnce(env, context, call, getAccessToken) {
   }
   // Fact and draft tools are safe to retry: new rows take IDs derived from the run and tool call.
   let result;
-  if (name.startsWith('facts_')) {
+  const route = Object.hasOwn(context.mcpRoutes, name) ? context.mcpRoutes[name] : null;
+  if (route && existing) {
+    // An earlier attempt was interrupted after it may have reached the server.
+    result = JSON.stringify({ error: 'This tool call was interrupted and may or may not have taken effect. Check before retrying.' });
+  } else if (route) {
+    result = await callMcpTool(env, context.email, route, call.function.arguments);
+  } else if (name.startsWith('facts_')) {
     result = await executeFactTool(env, context.email, name, call.function.arguments, {
       newFactId: `${runId}:${call.id}`, chatId: context.chatId,
     });
@@ -272,17 +282,22 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
         const owner = row?.user_email ?? '';
         return { email: owner, facts: owner ? await listFacts(this.env, owner) : [] };
       });
+      const mcp = email
+        ? await step.do('load-mcp-tools', STEP_CONFIG, () => loadMcpTools(this.env, email))
+        : { tools: [], routes: {}, failures: [] };
+      const tools = [...TOOLS, ...mcp.tools];
+      const extra = mcpPrompt(mcp);
       const messages = [
         {
           role: 'system',
-          content: `${systemPrompt(timeZone, now)}\n\n${describeDrafts(drafts)}\n\n${factsPrompt(facts)}`,
+          content: `${systemPrompt(timeZone, now)}\n\n${describeDrafts(drafts)}\n\n${factsPrompt(facts)}${extra ? `\n\n${extra}` : ''}`,
         },
         ...history.map((turn) => ({ role: turn.role, content: turn.content })),
       ];
       for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
         const completion = await step.do(
           `model-${iteration}`, STEP_CONFIG,
-          () => callModel(this.env, chatId, runId, messages, iteration),
+          () => callModel(this.env, chatId, runId, messages, tools, iteration),
         );
         if (!completion.toolCalls.length) {
           const content = completion.content || 'I couldn’t generate a response. Please try again.';
@@ -302,14 +317,17 @@ export class FetchAgentWorkflow extends WorkflowEntrypoint {
         });
         for (let index = 0; index < completion.toolCalls.length; index++) {
           const call = completion.toolCalls[index];
-          const result = await step.do(`tool-${iteration}-${index}`, STEP_CONFIG, async () => {
+          const isMcp = Object.hasOwn(mcp.routes, call.function.name);
+          const result = await step.do(`tool-${iteration}-${index}`, isMcp ? MCP_STEP_CONFIG : STEP_CONFIG, async () => {
             await applyRunEvent(this.env, chatId, runId, {
-              type: 'status', detail: statusFor(call.function.name),
+              type: 'status', detail: statusFor(call.function.name, mcp.routes),
             });
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, status: 'running' }],
             });
-            const output = await executeToolOnce(this.env, { chatId, runId, timeZone, email }, call, accessToken);
+            const output = await executeToolOnce(
+              this.env, { chatId, runId, timeZone, email, mcpRoutes: mcp.routes }, call, accessToken,
+            );
             await applyRunEvent(this.env, chatId, runId, {
               type: 'step', steps: [{ id: call.id, ...toolStepResult(output) }],
             });

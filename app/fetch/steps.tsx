@@ -272,10 +272,12 @@ function cardFor(step: ToolStep, done: boolean): CardView {
         </>,
       };
     }
-    default:
+    default: {
+      // Tools from connected MCP servers are named <server>__<tool>.
+      const [server, tool] = step.name.includes('__') ? [step.name.slice(0, step.name.indexOf('__')), step.name.slice(step.name.indexOf('__') + 2)] : ['', step.name];
       return {
         icon: <ToolIcon />,
-        title: step.name,
+        title: server ? `${server} · ${tool}` : step.name,
         meta: Object.entries(args).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join(' · '),
         details: (
           <div className="space-y-3 px-4 py-3 text-[11px]" style={mono}>
@@ -290,6 +292,7 @@ function cardFor(step: ToolStep, done: boolean): CardView {
           </div>
         ),
       };
+    }
   }
 }
 
