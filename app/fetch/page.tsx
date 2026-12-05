@@ -439,19 +439,23 @@ export default function Fetch() {
     </div>
   </>;
 
+  // On desktop the header's bottom border lines up with the line under the sidebar
+  // tabs: the 69px title block plus the 37px tab row.
+  const mainHeader = 'shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:flex md:h-[106px] md:flex-col md:justify-center md:px-10 md:py-0';
+
   return (
     <div className="relative flex h-dvh overflow-hidden bg-[#fff7f4] text-[#121212]">
       <link rel="stylesheet" precedence="default" href={FONTS} />
       {sidebarOpen && <button aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} className="absolute inset-0 z-20 bg-[#121212]/30 md:hidden" />}
       <aside className={`absolute inset-y-0 left-0 z-30 flex w-80 shrink-0 flex-col border-r border-[#121212] bg-[#fff7f4] transition-transform md:relative md:w-[340px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="border-b border-[#121212] px-5 py-4">
+        <div className="flex h-[69px] shrink-0 items-center border-b border-[#121212] px-5">
           <a href="/fetch" className="text-3xl font-semibold tracking-tight" style={serif}>Fetch</a>
         </div>
-        <div role="tablist" aria-label="Sidebar" className="grid grid-cols-2 border-b border-[#121212] text-xs font-medium tracking-[0.08em] uppercase" style={mono}>
+        <div role="tablist" aria-label="Sidebar" className="grid h-[37px] shrink-0 grid-cols-2 border-b border-[#121212] text-xs font-medium tracking-[0.08em] uppercase" style={mono}>
           {([['Chats', false], ['Automations', true]] as const).map(([label, jobsTab]) => {
             const selected = showJobs === jobsTab;
             return (
-              <button key={label} role="tab" aria-selected={selected} onClick={() => { if (!selected) { if (jobsTab) openJobs(null, true); else openChat(activeId, true); } }} className={`py-2.5 ${jobsTab ? 'border-l border-[#121212]' : ''} ${selected ? 'bg-[#121212] text-[#f4d06f]' : 'text-[#121212]/60 hover:bg-[#f4d06f]/25 hover:text-[#121212]'}`}>
+              <button key={label} role="tab" aria-selected={selected} onClick={() => { if (!selected) { if (jobsTab) openJobs(null, true); else openChat(activeId, true); } }} className={`${jobsTab ? 'border-l border-[#121212]' : ''} ${selected ? 'bg-[#121212] text-[#f4d06f]' : 'text-[#121212]/60 hover:bg-[#f4d06f]/25 hover:text-[#121212]'}`}>
                 {label}
               </button>
             );
@@ -495,7 +499,7 @@ export default function Fetch() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         {showJobs ? <>
-          <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
+          <header className={mainHeader}>
             <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All automations</button>
             <h1 className="text-3xl leading-tight font-semibold md:text-4xl" style={serif}>Automations</h1>
             <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
@@ -507,9 +511,9 @@ export default function Fetch() {
             <Jobs jobId={jobId} models={models} defaultModel={newModel} onSelectJob={openJobs} onOpenChat={openChat} onJobsChange={setJobs} />
           </div>
         </> : <>
-        <header className="shrink-0 border-b border-[#121212] px-6 pt-5 pb-4 md:px-10">
+        <header className={mainHeader}>
           <button onClick={() => setSidebarOpen(true)} className="mb-3 text-xs font-medium tracking-wide md:hidden" style={mono} aria-label="Open sidebar">← All chats</button>
-          <h1 className="line-clamp-2 text-3xl leading-tight font-semibold md:text-4xl" style={serif}>{visibleChat?.title || 'New chat'}</h1>
+          <h1 className="line-clamp-2 text-3xl leading-tight font-semibold md:line-clamp-1 md:text-4xl" style={serif}>{visibleChat?.title || 'New chat'}</h1>
           <div className="mt-2 flex items-center gap-3 text-xs tracking-wide" style={mono}>
             {visibleChat?.scheduledJobId
               ? <button onClick={() => openJobs(visibleChat.scheduledJobId)} className="min-w-0 truncate text-left">From automation <span className="font-medium underline">{jobTitle(visibleChat.scheduledJobId) ?? 'Open automation'}</span> →</button>
