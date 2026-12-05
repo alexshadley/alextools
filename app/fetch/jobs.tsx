@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ModelPicker, { type Model } from './model-picker';
 import { button } from './ui';
 
 export type JobRun = { scheduledFor: string; chatId: string; chatTitle: string | null; status: 'idle' | 'running' | null };
@@ -9,6 +10,8 @@ export type Job = {
   instructions: string;
   cron: string;
   timezone: string;
+  /** The DeepInfra model each run's chat uses. */
+  model: string;
   nextRunAt: string | null;
   lastRunAt: string | null;
   sourceChatId: string | null;
@@ -19,7 +22,7 @@ export type Job = {
   runs: JobRun[];
 };
 
-type Draft = { title: string; instructions: string; cron: string; timezone: string };
+type Draft = { title: string; instructions: string; cron: string; timezone: string; model: string };
 
 const mono = { fontFamily: '"DM Mono", ui-monospace, monospace' };
 const serif = { fontFamily: '"Newsreader", Georgia, serif' };
@@ -64,8 +67,10 @@ function Field({ label, children, hint }: { label: string; children: React.React
   );
 }
 
-function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
+function Editor({ job, models, defaultModel, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
   job: Job | null;
+  models: Model[];
+  defaultModel: string;
   onSaved: (job: Job) => void;
   onDeleted: (job: Job) => void;
   onRestored: (job: Job) => void;
@@ -74,8 +79,8 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
 }) {
   // The parent remounts the editor when the saved job changes, so polling never clobbers edits.
   const [initial] = useState<Draft>(() => job
-    ? { title: job.title, instructions: job.instructions, cron: job.cron, timezone: job.timezone }
-    : { title: '', instructions: '', cron: '0 8 * * 1-5', timezone: browserZone });
+    ? { title: job.title, instructions: job.instructions, cron: job.cron, timezone: job.timezone, model: job.model }
+    : { title: '', instructions: '', cron: '0 8 * * 1-5', timezone: browserZone, model: defaultModel });
   const [draft, setDraft] = useState(initial);
   const [preview, setPreview] = useState<{ upcoming?: string[]; error?: string }>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -106,9 +111,11 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
     }
   };
   const save = () => act('save', async () => {
+    // A new automation opened before the model list loaded has no model yet; the server picks the default.
+    const body = { ...draft, model: draft.model || undefined };
     const data = job
-      ? await api<{ job: Job }>(`/fetch/api/jobs/${job.id}`, send('PATCH', draft))
-      : await api<{ job: Job }>('/fetch/api/jobs', send('POST', draft));
+      ? await api<{ job: Job }>(`/fetch/api/jobs/${job.id}`, send('PATCH', body))
+      : await api<{ job: Job }>('/fetch/api/jobs', send('POST', body));
     onSaved(data.job);
   });
   const runNow = () => act('run', async () => {
@@ -152,6 +159,17 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
           <input value={draft.timezone} disabled={deleted} list="fetch-time-zones" onChange={(event) => setDraft({ ...draft, timezone: event.target.value })} className={`${input} text-sm`} style={mono} spellCheck={false} />
           <datalist id="fetch-time-zones">{zones.map((zone) => <option key={zone} value={zone} />)}</datalist>
         </Field>
+        {/* Not a <label>: a click inside the open list would re-trigger the picker's button. */}
+        <div className="border-b border-[#121212]">
+          <span className="flex items-center border-b border-[#121212] px-4 py-1.5 text-[11px] tracking-wide" style={mono}>
+            Model<span className="ml-auto font-light">Each run’s chat uses this model</span>
+          </span>
+          <div className="px-4 py-2.5">
+            {models.length ? (
+              <ModelPicker models={models} value={draft.model} onChange={(model) => setDraft({ ...draft, model })} disabled={deleted} placement="down" title="Model for each run of this automation" />
+            ) : <span className="text-xs font-light" style={mono}>Loading models…</span>}
+          </div>
+        </div>
         <div className="border-b border-[#121212] px-4 py-2 text-[11px] tracking-wide" style={mono}>
           {preview.error ? <span className="text-[#e20a39]">{preview.error}</span>
             : preview.upcoming ? <span><span className="font-medium">Next runs</span> <span className="font-light">· {preview.upcoming.length ? preview.upcoming.map(when).join(' · ') : 'never'} · starts within 10 min</span></span>
@@ -189,8 +207,10 @@ function Editor({ job, onSaved, onDeleted, onRestored, onOpenChat, onBack }: {
   );
 }
 
-export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
+export default function Jobs({ jobId, models, defaultModel, onSelectJob, onOpenChat, onJobsChange }: {
   jobId: string | null;
+  models: Model[];
+  defaultModel: string;
   onSelectJob: (id: string | null) => void;
   onOpenChat: (id: string) => void;
   onJobsChange: (jobs: Job[]) => void;
@@ -225,6 +245,8 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
       <Editor
         key={selected ? `${selected.id}:${selected.updatedAt}:${selected.deletedAt}` : 'new'}
         job={selected}
+        models={models}
+        defaultModel={defaultModel}
         onSaved={(job) => { replace(job); onSelectJob(job.id); }}
         onDeleted={(job) => { replace(job); onSelectJob(null); }}
         onRestored={replace}
@@ -240,7 +262,7 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
       {jobs === null ? <p className="text-xs" style={mono}>Loading automations…</p> : active.length === 0 ? (
         <div className="border border-[#121212] bg-[#f4d06f]">
           <div className="px-8 pt-8 pb-6">
-            <h2 className="text-3xl font-semibold" style={serif}>No automations running.</h2>
+            <h2 className="text-3xl font-semibold" style={serif}>No active automations.</h2>
             <p className="mt-3 text-lg leading-snug" style={serif}>An automation starts a new chat with your instructions on a cron schedule. Create one here, or ask Fetch to schedule something for you.</p>
           </div>
           <button onClick={() => onSelectJob('new')} className="flex w-full items-center justify-between border-t border-[#121212] px-8 py-3 text-left text-sm font-medium tracking-wide hover:bg-[#121212] hover:text-[#f4d06f]" style={mono}>New automation <span aria-hidden="true">+</span></button>
@@ -253,6 +275,7 @@ export default function Jobs({ jobId, onSelectJob, onOpenChat, onJobsChange }: {
             <span className="flex flex-wrap border-t border-[#121212] text-[11px] tracking-wide" style={mono}>
               <span className="border-r border-[#121212] bg-[#121212] px-4 py-1.5 text-[#f4d06f]">{job.cron}</span>
               <span className="border-r border-[#121212] px-4 py-1.5 font-light">{job.timezone}</span>
+              <span className="border-r border-[#121212] px-4 py-1.5 font-light">{models.find((model) => model.id === job.model)?.name ?? job.model}</span>
               <span className="px-4 py-1.5">Next <span className="font-light">{when(job.nextRunAt)}</span></span>
               <span className="ml-auto px-4 py-1.5">Last <span className="font-light">{when(job.lastRunAt)}</span></span>
             </span>

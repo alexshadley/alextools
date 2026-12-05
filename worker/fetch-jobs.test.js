@@ -28,16 +28,22 @@ test('jobs can be created, edited, soft-deleted and restored', async (t) => {
   assert.equal(bad.status, 400);
   assert.match((await bad.json()).error, /Minute/);
 
+  const badModel = await app.call('/fetch/api/jobs', json({ instructions: 'x', cron: '0 * * * *', model: 'gpt-9' }));
+  assert.equal(badModel.status, 400);
+  assert.match((await badModel.json()).error, /Unknown model/);
+
   const job = await createJob(app, { cron: '0 8 * * 1-5', timezone: 'America/New_York' });
+  assert.equal(job.model, 'deepseek-ai/DeepSeek-V4.1-Flash');
   assert.equal(job.upcoming.length, 3);
   assert.equal(job.nextRunAt, job.upcoming[0]);
   const credential = await app.env.DB.prepare('SELECT * FROM google_credentials').first();
   assert.equal(credential.user_email, EMAIL);
 
   const edited = await (await app.call(`/fetch/api/jobs/${job.id}`, {
-    ...json({ instructions: 'Summarize starred email', cron: '0 9 * * *' }), method: 'PATCH',
+    ...json({ instructions: 'Summarize starred email', cron: '0 9 * * *', model: 'Qwen/Qwen3.8-27B' }), method: 'PATCH',
   })).json();
   assert.equal(edited.job.instructions, 'Summarize starred email');
+  assert.equal(edited.job.model, 'Qwen/Qwen3.8-27B');
   assert.equal(edited.job.title, 'Inbox digest');
   assert.notEqual(edited.job.nextRunAt, job.nextRunAt);
 
@@ -57,7 +63,7 @@ test('jobs can be created, edited, soft-deleted and restored', async (t) => {
 
 test('due jobs start one normal chat per occurrence, even with overlapping ticks', async (t) => {
   const app = setup(t);
-  const job = await createJob(app);
+  const job = await createJob(app, { model: 'Qwen/Qwen3.8-27B' });
   await setNextRun(app, job.id, '2026-12-04T12:10:00.000Z');
 
   // The 12:00 tick is before the 12:10 occurrence.
@@ -74,6 +80,7 @@ test('due jobs start one normal chat per occurrence, even with overlapping ticks
 
   const [chat] = await jobChats(app);
   assert.equal(chat.title, 'Inbox digest');
+  assert.equal(chat.model, 'Qwen/Qwen3.8-27B');
   assert.equal(chat.status, 'running');
   assert.equal(chat.user_email, EMAIL);
   assert.equal(JSON.parse(chat.turns)[0].content, 'Summarize unread email');
@@ -132,14 +139,16 @@ test('the Fetch tool creates a job once and links it to its chat', async (t) => 
   const app = setup(t);
   const chat = await app.create();
   const runId = 'run-1';
-  await app.env.DB.prepare('UPDATE chats SET active_run_id = ?, active_oauth_token = ? WHERE id = ?').bind(
-    runId, await sealSession(app.env, { email: EMAIL, exp: Date.now() / 1000 + 60, refreshToken: 'refresh' }), chat.id,
+  await app.env.DB.prepare('UPDATE chats SET model = ?, active_run_id = ?, active_oauth_token = ? WHERE id = ?').bind(
+    'Qwen/Qwen3.8-27B', runId, await sealSession(app.env, { email: EMAIL, exp: Date.now() / 1000 + 60, refreshToken: 'refresh' }), chat.id,
   ).run();
   const context = { chatId: chat.id, runId, toolCallId: 'call-1', timeZone: 'America/Los_Angeles' };
   const args = JSON.stringify({ title: 'Receipts', instructions: 'Find new receipts', cron: '0 9 * * 1' });
   const result = JSON.parse(await executeScheduleTool(app.env, context, 'schedule_job_create', args));
   assert.equal(result.created, true);
   assert.equal(result.job.timezone, 'America/Los_Angeles');
+  // Without a model the automation uses the chat's.
+  assert.equal(result.job.model, 'Qwen/Qwen3.8-27B');
   assert.equal(result.job.nextRuns.length, 3);
   // A retried Workflow step reuses the same tool call ID and must not duplicate the job.
   await executeScheduleTool(app.env, context, 'schedule_job_create', args);
@@ -152,6 +161,10 @@ test('the Fetch tool creates a job once and links it to its chat', async (t) => 
   const invalid = JSON.parse(await executeScheduleTool(app.env, { ...context, toolCallId: 'call-2' }, 'schedule_job_create',
     JSON.stringify({ title: 'Bad', instructions: 'x', cron: 'every day' })));
   assert.match(invalid.error, /five cron fields/);
+
+  const chosen = JSON.parse(await executeScheduleTool(app.env, { ...context, toolCallId: 'call-3' }, 'schedule_job_create',
+    JSON.stringify({ ...JSON.parse(args), model: 'deepseek-ai/DeepSeek-V4.1-Flash' })));
+  assert.equal(chosen.job.model, 'deepseek-ai/DeepSeek-V4.1-Flash');
 });
 
 test('the Fetch tools list, edit and delete jobs', async (t) => {
@@ -171,8 +184,11 @@ test('the Fetch tools list, edit and delete jobs', async (t) => {
   assert.equal(listed.jobs[0].instructions, 'Summarize unread email');
   assert.equal(listed.jobs[0].nextRuns.length, 3);
 
-  const updated = await tool('schedule_job_update', { job_id: job.id, cron: '30 9 * * 1' });
+  assert.equal(listed.jobs[0].model, 'deepseek-ai/DeepSeek-V4.1-Flash');
+
+  const updated = await tool('schedule_job_update', { job_id: job.id, cron: '30 9 * * 1', model: 'Qwen/Qwen3.8-27B' });
   assert.equal(updated.updated, true);
+  assert.equal(updated.job.model, 'Qwen/Qwen3.8-27B');
   assert.equal(updated.job.timezone, 'America/New_York');
   const { job: detail } = await (await app.call(`/fetch/api/jobs/${job.id}`)).json();
   assert.equal(detail.cron, '30 9 * * 1');
@@ -181,8 +197,8 @@ test('the Fetch tools list, edit and delete jobs', async (t) => {
   assert.notEqual(detail.nextRunAt, job.nextRunAt);
 
   assert.match((await tool('schedule_job_update', { job_id: job.id, cron: 'nope' })).error, /five cron fields/);
-  assert.match((await tool('schedule_job_update', { job_id: gone.id, title: 'Back' })).error, /No running automation/);
-  assert.match((await tool('schedule_job_delete', { job_id: 'missing' })).error, /No running automation/);
+  assert.match((await tool('schedule_job_update', { job_id: gone.id, title: 'Back' })).error, /No active automation/);
+  assert.match((await tool('schedule_job_delete', { job_id: 'missing' })).error, /No active automation/);
 
   const deleted = await tool('schedule_job_delete', { job_id: job.id });
   assert.equal(deleted.deleted, true);
@@ -193,5 +209,5 @@ test('the Fetch tools list, edit and delete jobs', async (t) => {
   // Another user's jobs are invisible to the tools.
   await app.env.DB.prepare('UPDATE scheduled_jobs SET user_email = ?, deleted_at = NULL').bind('other@example.com').run();
   assert.deepEqual((await tool('schedule_job_list', {})).jobs, []);
-  assert.match((await tool('schedule_job_delete', { job_id: job.id })).error, /No running automation/);
+  assert.match((await tool('schedule_job_delete', { job_id: job.id })).error, /No active automation/);
 });

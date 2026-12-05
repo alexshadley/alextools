@@ -6,12 +6,14 @@ export type Model = { id: string; name: string; inputPrice: number; outputPrice:
 
 const price = (value: number) => `$${value}`;
 
-/** Picks a chat's model. Opens upward because it sits in the composer at the bottom of the page. */
-export default function ModelPicker({ models, value, onChange, disabled }: {
+/** Picks a model. Opens upward by default because the chat composer sits at the bottom of the page. */
+export default function ModelPicker({ models, value, onChange, disabled, placement = 'up', title = "Model for this chat. It can't be changed after the first message." }: {
   models: Model[];
   value: string;
   onChange: (id: string) => void;
   disabled?: boolean;
+  placement?: 'up' | 'down';
+  title?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -78,7 +80,7 @@ export default function ModelPicker({ models, value, onChange, disabled }: {
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-label={`Model: ${selected?.name}`}
-        title="Model for this chat. It can't be changed after the first message."
+        title={title}
         className={`${button('plain')} min-w-0 max-w-full`}
       >
         <span className="min-w-0 truncate">{selected?.name}</span>
@@ -93,7 +95,7 @@ export default function ModelPicker({ models, value, onChange, disabled }: {
           aria-label="Model"
           aria-activedescendant={`${listId}-${highlight}`}
           onKeyDown={onListKey}
-          className="absolute bottom-full left-0 z-20 mb-2 w-max min-w-full max-w-[calc(100vw-3rem)] border border-[#121212] bg-[#fff7f4] shadow-[2px_2px_0_#121212] outline-none"
+          className={`absolute left-0 z-20 ${placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'} w-max min-w-full max-w-[calc(100vw-3rem)] border border-[#121212] bg-[#fff7f4] shadow-[2px_2px_0_#121212] outline-none`}
         >
           {models.map((model, index) => (
             <li
