@@ -11,7 +11,7 @@ import { executeFactTool, FACT_TOOL_STATUSES, FACT_TOOLS, factsPrompt, listFacts
 import { modelFor } from './fetch-models.js';
 import { applyRunEvent } from './fetch-store.js';
 import { callMcpTool, loadMcpTools, mcpPrompt } from './fetch-mcp.js';
-import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOLS } from './fetch-jobs.js';
+import { executeScheduleTool, SCHEDULE_TOOL_NAMES, SCHEDULE_TOOL_STATUSES, SCHEDULE_TOOLS } from './fetch-jobs.js';
 import { executeGmailTool, GMAIL_TOOLS, SEND_TO_SELF_TOOL, toolStatus } from './gmail.js';
 import { executeWebTool, WEB_TOOL_STATUSES, WEB_TOOLS } from './fetch-web.js';
 
@@ -34,7 +34,9 @@ the user asks to be emailed something (a summary, reminder, or scheduled report)
 else: every email to another person must be a draft for the user to send.
 When the user wants changes to an existing draft, update it rather than creating another.
 When replying to an email, pass its message ID so the reply stays in the same thread.
-You can also create scheduled jobs that start a new chat with startup instructions on a cron schedule.
+You can also create scheduled jobs that start a new chat with startup instructions on a cron schedule,
+and list, edit, or delete the user's existing jobs. Find a job's ID with schedule_job_list before editing
+or deleting it, and confirm which job the user means when more than one could match.
 Write job instructions so they make sense on their own, because each run starts with no memory of this chat.
 You can search the web with web_search and read pages with web_fetch. Use them for current events, facts you
 are unsure of, and anything outside the user's email. When you rely on a web page, link it in your answer.
@@ -128,7 +130,7 @@ function statusFor(name, routes) {
   if (isBrowserTool(name)) return BROWSER_TOOL_STATUSES[name];
   if (Object.hasOwn(DRAFT_TOOL_STATUSES, name)) return DRAFT_TOOL_STATUSES[name];
   if (Object.hasOwn(WEB_TOOL_STATUSES, name)) return WEB_TOOL_STATUSES[name];
-  if (SCHEDULE_TOOL_NAMES.has(name)) return 'Scheduling job…';
+  if (SCHEDULE_TOOL_NAMES.has(name)) return SCHEDULE_TOOL_STATUSES[name];
   return FACT_TOOL_STATUSES[name] || toolStatus(name);
 }
 

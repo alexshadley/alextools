@@ -306,7 +306,21 @@ export async function handleJobsApi(request, env, path, auth) {
   }
 }
 
-// Agent tool -----------------------------------------------------------------------------------
+// Agent tools ----------------------------------------------------------------------------------
+
+const JOB_ID = { type: 'string', description: 'The job ID from schedule_job_list.' };
+const JOB_FIELDS = {
+  title: { type: 'string', description: 'A short name for the job, under 60 characters.' },
+  instructions: {
+    type: 'string',
+    description: 'Self-contained startup instructions for each run, written as the user would ask them. Each run starts with no memory of this chat.',
+  },
+  cron: {
+    type: 'string',
+    description: 'A five-field cron schedule (minute hour day-of-month month day-of-week), e.g. "0 8 * * 1-5" for weekdays at 8:00.',
+  },
+  timezone: { type: 'string', description: 'IANA time zone for the schedule.' },
+};
 
 export const SCHEDULE_TOOLS = [
   {
@@ -317,21 +331,44 @@ export const SCHEDULE_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'A short name for the job, under 60 characters.' },
-          instructions: {
-            type: 'string',
-            description: 'Self-contained startup instructions for each run, written as the user would ask them. Each run starts with no memory of this chat.',
-          },
-          cron: {
-            type: 'string',
-            description: 'A five-field cron schedule (minute hour day-of-month month day-of-week), e.g. "0 8 * * 1-5" for weekdays at 8:00.',
-          },
-          timezone: {
-            type: 'string',
-            description: "IANA time zone for the schedule. Defaults to the user's current time zone.",
-          },
+          ...JOB_FIELDS,
+          timezone: { ...JOB_FIELDS.timezone, description: "IANA time zone for the schedule. Defaults to the user's current time zone." },
         },
         required: ['title', 'instructions', 'cron'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_job_list',
+      description: "List the user's scheduled jobs with their IDs, schedules, instructions, and next runs. Use it to find a job before editing or deleting it.",
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_job_update',
+      description: 'Edit a scheduled job. Pass only the fields to change; the others keep their current values.',
+      parameters: {
+        type: 'object',
+        properties: { job_id: JOB_ID, ...JOB_FIELDS },
+        required: ['job_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_job_delete',
+      description: 'Delete a scheduled job so it stops running. The user can restore it from Scheduled jobs in the sidebar.',
+      parameters: {
+        type: 'object',
+        properties: { job_id: JOB_ID },
+        required: ['job_id'],
         additionalProperties: false,
       },
     },
@@ -339,6 +376,13 @@ export const SCHEDULE_TOOLS = [
 ];
 
 export const SCHEDULE_TOOL_NAMES = new Set(SCHEDULE_TOOLS.map((tool) => tool.function.name));
+
+export const SCHEDULE_TOOL_STATUSES = {
+  schedule_job_create: 'Scheduling job…',
+  schedule_job_list: 'Checking scheduled jobs…',
+  schedule_job_update: 'Editing scheduled job…',
+  schedule_job_delete: 'Deleting scheduled job…',
+};
 
 async function deterministicId(...parts) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('\n'))));
@@ -350,27 +394,86 @@ function describeTime(ms, timeZone) {
   return new Date(ms).toLocaleString('en-US', { timeZone, dateStyle: 'full', timeStyle: 'short' });
 }
 
+function describeJob(job, { instructions = false } = {}) {
+  return {
+    id: job.id,
+    title: job.title,
+    cron: job.cron,
+    timezone: job.timezone,
+    ...(instructions ? { instructions: job.instructions } : {}),
+    nextRuns: upcomingRuns(job.cron, job.timezone, Date.now(), 3).map((ms) => describeTime(ms, job.timezone)),
+  };
+}
+
+/** Stores the running chat's Google refresh token so scheduled runs can use Gmail. */
+async function saveChatCredential(env, chat) {
+  if (!chat.active_oauth_token) return;
+  const session = await openSession(env, chat.active_oauth_token);
+  if (session.refreshToken) {
+    await saveCredential(env, chat.user_email, await sealSession(env, credentialPayload(chat.user_email, session.refreshToken)));
+  }
+}
+
+async function liveJobRow(env, email, jobId) {
+  if (typeof jobId !== 'string' || !jobId) throw new JobInputError('job_id is required. Find it with schedule_job_list.');
+  const row = await findJobRow(env, jobId, email);
+  if (!row || row.deleted_at) throw new JobInputError('No scheduled job has that ID. Find it with schedule_job_list.');
+  return row;
+}
+
 /** Runs a schedule tool for the chat that called it. Returns a JSON string for the model. */
 export async function executeScheduleTool(env, { chatId, runId, toolCallId, timeZone }, name, argumentsJson) {
   try {
-    if (name !== 'schedule_job_create') return JSON.stringify({ error: `Unknown tool: ${name}` });
+    if (!SCHEDULE_TOOL_NAMES.has(name)) return JSON.stringify({ error: `Unknown tool: ${name}` });
     let args;
     try {
       args = JSON.parse(argumentsJson || '{}');
     } catch {
       throw new JobInputError('Tool arguments were not valid JSON.');
     }
-    const fields = validateJobInput({ ...args, timezone: args?.timezone || timeZone || 'UTC' });
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new JobInputError('Tool arguments must be a JSON object.');
     const chat = await env.DB.prepare(
       'SELECT user_email, active_oauth_token FROM chats WHERE id = ? AND active_run_id = ?',
     ).bind(chatId, runId).first();
     if (!chat) throw new JobInputError('This chat is no longer running.');
-    if (chat.active_oauth_token) {
-      const session = await openSession(env, chat.active_oauth_token);
-      if (session.refreshToken) {
-        await saveCredential(env, chat.user_email, await sealSession(env, credentialPayload(chat.user_email, session.refreshToken)));
-      }
+    const email = chat.user_email;
+
+    if (name === 'schedule_job_list') {
+      const { results } = await env.DB.prepare(
+        'SELECT * FROM scheduled_jobs WHERE user_email = ? AND deleted_at IS NULL ORDER BY created_at DESC',
+      ).bind(email).all();
+      return JSON.stringify({ jobs: results.map((row) => describeJob(row, { instructions: true })) });
     }
+
+    if (name === 'schedule_job_update') {
+      const { job_id: jobId, ...changes } = args;
+      const row = await liveJobRow(env, email, jobId);
+      const fields = validateJobInput(changes, row);
+      await saveChatCredential(env, chat);
+      const scheduleChanged = fields.cron !== row.cron || fields.timezone !== row.timezone;
+      await env.DB.prepare(`
+        UPDATE scheduled_jobs SET title = ?, instructions = ?, cron = ?, timezone = ?, next_run_at = ?, updated_at = ?
+        WHERE id = ? AND user_email = ? AND deleted_at IS NULL
+      `).bind(fields.title, fields.instructions, fields.cron, fields.timezone,
+        scheduleChanged ? nextRunAfter(fields, Date.now()) : row.next_run_at, new Date().toISOString(), row.id, email).run();
+      return JSON.stringify({ updated: true, job: describeJob({ ...row, ...fields }, { instructions: true }) });
+    }
+
+    if (name === 'schedule_job_delete') {
+      const row = await liveJobRow(env, email, args.job_id);
+      const now = new Date().toISOString();
+      await env.DB.prepare(`
+        UPDATE scheduled_jobs SET deleted_at = COALESCE(deleted_at, ?), updated_at = ? WHERE id = ? AND user_email = ?
+      `).bind(now, now, row.id, email).run();
+      return JSON.stringify({
+        deleted: true,
+        job: { id: row.id, title: row.title },
+        note: 'The user can restore this job from Scheduled jobs in the sidebar.',
+      });
+    }
+
+    const fields = validateJobInput({ ...args, timezone: args.timezone || timeZone || 'UTC' });
+    await saveChatCredential(env, chat);
     // A deterministic ID keeps a retried Workflow step from creating the job twice.
     const id = await deterministicId(runId, toolCallId);
     const now = new Date().toISOString();
@@ -378,22 +481,16 @@ export async function executeScheduleTool(env, { chatId, runId, toolCallId, time
       INSERT OR IGNORE INTO scheduled_jobs
         (id, user_email, title, instructions, cron, timezone, next_run_at, source_chat_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(id, chat.user_email, fields.title, fields.instructions, fields.cron, fields.timezone,
+    `).bind(id, email, fields.title, fields.instructions, fields.cron, fields.timezone,
       nextRunAfter(fields, Date.now()), chatId, now, now).run();
     return JSON.stringify({
       created: true,
-      job: {
-        id,
-        title: fields.title,
-        cron: fields.cron,
-        timezone: fields.timezone,
-        nextRuns: upcomingRuns(fields.cron, fields.timezone, Date.now(), 3).map((ms) => describeTime(ms, fields.timezone)),
-      },
+      job: describeJob({ id, ...fields }),
       note: 'Runs start within about 10 minutes of each scheduled time. The user can edit or delete this job under Scheduled jobs in the sidebar.',
     });
   } catch (error) {
     if (error instanceof JobInputError) return JSON.stringify({ error: error.message });
     console.error('Schedule tool failed:', error);
-    return JSON.stringify({ error: 'Could not create the scheduled job. Please try again.' });
+    return JSON.stringify({ error: 'The scheduled job tool failed. Please try again.' });
   }
 }
